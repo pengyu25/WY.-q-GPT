@@ -84,7 +84,7 @@
 
 ## 环境
 
-- Windows 11，PowerShell。GPU 为 RTX 5060 Laptop，显存约 8 GiB，驱动 577.05。内存约 31 GiB。
+- Windows 11，PowerShell。GPU 为 RTX 5060 Laptop，显存约 8 GiB，驱动 621.47（支持 CUDA 13.5）。内存约 31 GiB。PyTorch 使用 cu134 构建。
 - Python 3.13，uv 0.11.24，Git 2.54。
 - 项目包名 `gpt`，采用 src 布局，由 `uv_build` 构建。
 
@@ -96,8 +96,8 @@
 ## 当前进度
 
 - **当前阶段**：阶段 0。
-- **已完成**：助手按用户要求创建项目骨架，包括 `git init`、`uv init --package`、`src/gpt/`、`scripts/`、`tests/`、`configs/`，以及 `.gitignore` 中的数据和产物忽略规则。尚未添加依赖，也尚未提交。
-- **下一项**：用户检查骨架后完成首次提交；配置 CUDA 版 PyTorch 与 pytest；编写第一个测试，验证 GPU 可用以及 CPU 与 GPU 的矩阵乘法结果一致。
+- **已完成**：项目骨架已创建并提交，`.gitattributes` 统一使用 LF 换行。显卡驱动已更新到 621.47。项目环境已安装 torch 2.15.0+cu134、numpy 2.5.5 和 pytest 9.2.0（dev 组），GPU 检查四项通过。uv 缓存已移到 `D:\uv-cache`，与项目同盘，可以使用硬链接。
+- **下一项**：用户提交依赖变更；在交互环境中观察 device、跨设备运算报错和 `.to()` 的复制行为；编写 `tests/test_device.py`，验证 CPU 与 GPU 的矩阵乘法结果在容差内一致。之后进行 GPU 计时练习。
 
 ## 进度记录
 
@@ -105,3 +105,5 @@
 | --- | --- | --- |
 | 2026-12-01 | 回顾 nanochat 学习记录，确定以 GPT-2 复现为主线、再向 nanochat 演进的路线。建立本文件和项目骨架。 | 首次提交，配置 GPU 环境与 pytest。 |
 | 2026-12-01 | 开始阶段 0。讲解驱动、PyTorch 自带的 CUDA 运行时和 CUDA Toolkit 三者的区别，以及 uv 如何从 PyTorch 专用索引安装。安排首次提交和 CUDA 版 PyTorch 配置。 | 用户报告驱动支持的 CUDA 版本和四项 torch 检查输出。 |
+| 2026-12-01 | 用户完成首次提交，并把 `.gitattributes` 移到根目录。用户曾用全局 pip 安装 cu134 版 torch，核实其不在项目环境中，且因旧驱动只支持 CUDA 12.9 而无法使用 GPU。用户已卸载该 torch，并从官网将驱动更新到 621.47，现支持 CUDA 13.5。 | 配置 cu134 索引并用 uv 安装 torch。 |
+| 2026-12-01 | 用户配置 cu134 索引，安装 torch、numpy 和 pytest。四项检查输出 `2.15.0+cu134`、`13.4`、`True` 和 RTX 5060 Laptop GPU，验收通过。解释 NumPy 警告和跨盘硬链接警告。用户将 uv 缓存移到 D 盘，助手按要求清理了 C 盘旧缓存，共 4.2 GiB。 | 提交依赖变更，学习 device 并编写第一个测试。 |
