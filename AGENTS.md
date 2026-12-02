@@ -1,0 +1,107 @@
+# GPT-2 复现与 nanochat 演进
+
+## 目标
+
+按完整的工程流程从零复现 GPT-2 124M，然后以 GPT-2 为基线，逐项改成 nanochat 的结构并测量每项改动的效果。项目有三个目的：
+
+1. **理解 PyTorch 的原理**：张量存储、自动求导、设备、混合精度和优化器的实际行为。
+2. **理解 Transformer 的数学**：能推导前向和反向计算、注意力缩放、初始化、归一化和优化器更新规则，并用实验验证。
+3. **积累项目经验**：代码分模块、写测试、管理配置、记录实验、用 Git 控制版本、写结果报告。
+
+参考资料：
+
+- [GPT-2 论文](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)。超参数参考 [GPT-3 论文](https://arxiv.org/abs/2005.14165) 中的 Small 配置。
+- [karpathy/nanoGPT](https://github.com/karpathy/nanoGPT)、[karpathy/build-nanogpt](https://github.com/karpathy/build-nanogpt)。
+- 预训练权重：[openai-community/gpt2](https://huggingface.co/openai-community/gpt2)。数据：[FineWeb-Edu](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu)。
+- nanochat 本地副本 `D:\Study\nanochat\upstream`，固定在 commit `92d63d4e8bb4df75c3b71618f31ddde2378b2bcd`。
+
+## 前置学习
+
+用户已在 `D:\Study\nanochat` 完成 nanochat 主线学习，过程记录在该目录的 `AGENTS.md`，练习代码在 `uv-practice`。已在 CPU 上用很小的规模亲手实现并验证过：
+
+- 张量、广播、softmax、交叉熵、autograd、SGD
+- 字节级 BPE、EOS/BOS、训练和验证集划分、连续流取样、best-fit 装箱
+- Embedding、因果单头和多头注意力、残差、LayerNorm/RMSNorm、ReLU² 前馈层、多层 Block、RoPE
+- 学习率调度、梯度累积、checkpoint 续训、BPB、CORE 选择题评分与随机基线校正
+- SFT 对话渲染与目标掩码、自回归生成、CLI 对话、KV cache 与 RoPE 位置偏移、生成式聊天评估
+
+**还没碰过**，是本项目要补的部分：
+
+- GPU 与 device、bf16 混合精度、SDPA/Flash Attention、`torch.compile`
+- AdamW 与权重衰减、梯度裁剪、权重初始化
+- 真实规模的数据与吞吐量，显存预算
+- 规范的项目结构、pytest、配置管理、实验记录
+
+## 协作方式
+
+**用户主导学习与实现，助手以辅助为主。** 用户亲自写代码、运行命令、观察结果并解释原理。助手负责拆解任务、讲解概念、提供渐进提示、审阅代码和协助排错。默认先给最小可做的练习和验收标准，留出用户自己尝试的空间。用户明确要求时，可以给出完整示例或代为执行指定操作。
+
+讲解新概念时，先说明它的用途、输入、输出以及在流程中的位置，再举具体例子，最后安排只依赖已讲知识的练习。用户在 nanochat 学习中已掌握的内容不重复讲定义，直接指出 GPT-2 的做法与之前练习有何不同。
+
+**数学推导要落到代码验证。** 每个推导配一个能运行的检查，比如用 `gradcheck` 核对手推梯度，或用统计实验验证方差结论。只给结论的讲解不算完成。
+
+**本项目按正式工程标准写代码**，不再采用练习脚本的写法。审阅代码时同时检查正确性、结构、命名和测试覆盖。
+
+根据用户反馈和可核实的结果更新进度。完成练习、通过验收、遇到阻碍或调整顺序时，同步更新「当前进度」，并在「进度记录」追加简短条目。区分计划、已尝试和已验收。每次继续前先读取本文件，从下一项开始。
+
+## 学习路径
+
+| 阶段 | 实现内容 | 原理专题 | 验收 |
+| --- | --- | --- | --- |
+| 0. 工程骨架与 GPU 环境 | uv 依赖与 CUDA 版 PyTorch、pytest、Git 提交习惯 | device、CPU/GPU 数据搬运、异步执行与同步计时 | `uv run pytest` 通过；同一矩阵乘法在 CPU 与 GPU 结果一致；能正确测出 GPU 耗时 |
+| 1. 张量与自动求导原理 | 标量自动求导引擎；手写 Linear、softmax+交叉熵、LayerNorm、GELU 的反向 | storage/stride/view/contiguous；计算图与反向拓扑排序；链式法则与雅可比向量积 | 自写引擎与 torch 梯度一致；手写反向通过 `torch.autograd.gradcheck` |
+| 2. GPT-2 模型 | `GPTConfig`、因果自注意力（合并的 QKV 投影）、MLP、Block、权重共享、初始化 | 注意力为何除以 √d_head；参数量推导；std=0.02 与残差投影 1/√(2L) 缩放；pre-norm | 参数量为 124,439,808；形状、因果性、初始损失约为 ln(50257)≈10.82 的测试通过 |
+| 3. 预训练权重对齐 | 加载 HF 权重（处理 Conv1D 转置）、采样（temperature、top-k） | 浮点误差与 `allclose` 容差；采样分布 | 与 `transformers` 的 logits 在容差内一致；贪心生成与 HF 逐 token 相同 |
+| 4. 训练基建 | tiktoken 编码、数据分片、DataLoader、AdamW、warmup+cosine、梯度裁剪、梯度累积、bf16、SDPA、`torch.compile`、checkpoint、日志 | AdamW 一阶二阶矩与解耦权重衰减；梯度范数；bf16/fp16/fp32 数值范围；显存预算（参数、梯度、优化器状态、激活）；FLOPs 与 MFU | 单 batch 过拟合到接近 0；小数据集训练曲线正常；测出 tokens/s 和 MFU；中断续训后损失曲线连续 |
+| 5. 预训练与评估 | 按实测吞吐确定 token 预算，在 FineWeb-Edu 上从零训练 124M；验证集损失；HellaSwag 评估 | 交叉熵、困惑度与 BPB 的关系；评估集污染；随机基线 | 先用 OpenAI 权重验证评估代码（HellaSwag 约 0.29）；产出损失曲线、HellaSwag 分数、生成样例和实验报告 |
+| 6. 向 nanochat 演进 | 以小模型、固定 token 预算为基线，每次只改一处：RoPE、RMSNorm、ReLU²、不共享权重、去掉偏置、QK norm、logit softcap、Muon 等 | 每项改动的动机；实验噪声与对照设计 | 先用两个随机种子测出基线噪声；产出消融结果表，每项写出结论及其可信度 |
+| 7. 微调与对话（可选） | 对话模板与特殊 token、SFT 目标掩码、CLI、KV cache | 复用 nanochat 第 6 阶段知识，规模换成真实数据 | 完成小规模 SFT，并在 CLI 中多轮对话 |
+
+### 各阶段要点
+
+**阶段 0**：RTX 50 系列（Blackwell）需要 CUDA 12.8 及以上的 PyTorch 构建。安装前先查 [PyTorch 安装页](https://pytorch.org/get-started/locally/) 和 [uv 的 PyTorch 指南](https://docs.astral.sh/uv/guides/integration/pytorch/)，在 `pyproject.toml` 中显式配置 CUDA 索引，然后核对 `torch.version.cuda` 和 `torch.cuda.get_device_name()`。GPU 计时练习要体会 `torch.cuda.synchronize()` 的作用。
+
+**阶段 1**：自动求导引擎控制在约 100 行，支持加、乘、幂、tanh 和 `backward()`。手写反向时用 float64 运行 `gradcheck`。要重点推出交叉熵对 logits 的梯度等于 softmax(logits) − onehot(target)。
+
+**阶段 2**：模块与参数名尽量和 HF 的 GPT-2 一致（`transformer.wte`、`h.{i}.attn.c_attn` 等），方便阶段 3 加载。√d_head 专题要先推导：q、k 各分量独立且方差为 1 时，点积方差为 d_head；再实验对比缩放前后 softmax 的饱和程度。这一项来自 nanochat 学习的待讲列表。
+
+**阶段 3**：`transformers` 只作为开发和测试依赖，不进入模型代码。HF 用 `Conv1D` 存储的四类权重需要转置。
+
+**阶段 4**：先估算显存再选 micro batch。124M 参数在 fp32 下，参数、梯度和 AdamW 状态大约需要 16 字节/参数，激活另算。Windows 上 `torch.compile` 依赖 Triton，若不可用就记录原因并跳过，不要卡在这里。
+
+**阶段 5**：完整 10B token 在笔记本上耗时很长。先测 tokens/s，再选择能在一晚或一天内跑完的预算，并在报告中注明。
+
+**阶段 6**：消融实验用小模型（例如 6 到 8 层）与短预算，保证每组实验在一小时左右跑完。所有对照使用同样的数据、token 数与评估集。
+
+## 工程规范
+
+- **目录**：`src/gpt/` 放库代码（模型、数据、优化器、配置、训练循环），`scripts/` 放命令行入口，`tests/` 放 pytest 测试，`configs/` 放实验配置。数据、checkpoint 和运行输出放在 `data/`、`checkpoints/`、`experiments/`，不提交到 Git。
+- **配置**：超参数集中在 dataclass 中，命令行参数可以覆盖。不在代码中写死路径和超参数。
+- **测试**：每个模块至少一个测试。核心测试包括形状、因果性、梯度检查、HF 对齐、单 batch 过拟合和续训一致性。慢速测试用 marker 标出。
+- **实验记录**：每次训练记录 Git commit、完整配置、数据版本、随机种子、硬件、耗时和指标。结论汇总到 `README.md` 的结果表。
+- **Git**：每个可验收的小步骤提交一次，提交信息说明做了什么。每个阶段验收后打 tag，例如 `stage-2`。
+- **代码风格**：函数和类型注解清晰，张量注释写明形状，例如 `# (B, T, C)`。
+
+## 环境
+
+- Windows 11，PowerShell。GPU 为 RTX 5060 Laptop，显存约 8 GiB，驱动 577.05。内存约 31 GiB。
+- Python 3.13，uv 0.11.24，Git 2.54。
+- 项目包名 `gpt`，采用 src 布局，由 `uv_build` 构建。
+
+## 待深入讲解
+
+- 注意力分数为什么除以 √d_head，在阶段 2 讲解。
+- Tensor 的 device、CPU/GPU 数据存放与计算、设备迁移，在阶段 0 讲解。
+
+## 当前进度
+
+- **当前阶段**：阶段 0。
+- **已完成**：助手按用户要求创建项目骨架，包括 `git init`、`uv init --package`、`src/gpt/`、`scripts/`、`tests/`、`configs/`，以及 `.gitignore` 中的数据和产物忽略规则。尚未添加依赖，也尚未提交。
+- **下一项**：用户检查骨架后完成首次提交；配置 CUDA 版 PyTorch 与 pytest；编写第一个测试，验证 GPU 可用以及 CPU 与 GPU 的矩阵乘法结果一致。
+
+## 进度记录
+
+| 日期 | 进展 | 下一步 |
+| --- | --- | --- |
+| 2026-12-01 | 回顾 nanochat 学习记录，确定以 GPT-2 复现为主线、再向 nanochat 演进的路线。建立本文件和项目骨架。 | 首次提交，配置 GPU 环境与 pytest。 |
+| 2026-12-01 | 开始阶段 0。讲解驱动、PyTorch 自带的 CUDA 运行时和 CUDA Toolkit 三者的区别，以及 uv 如何从 PyTorch 专用索引安装。安排首次提交和 CUDA 版 PyTorch 配置。 | 用户报告驱动支持的 CUDA 版本和四项 torch 检查输出。 |
