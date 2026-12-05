@@ -98,8 +98,8 @@
 - **当前阶段**：阶段 1。
 - **已完成**：阶段 0 已验收并打 `stage-0` 标签（`a4d8527`）。环境为 torch 2.15.0+cu134、numpy 2.5.5、pytest 9.2.0；`tests/test_device.py` 验证 CPU 与 GPU 一致；`scripts/benchmark_matmul.py` 测得 float32 矩阵乘法约 9 TFLOPS，作为阶段 4 bf16 的对照基准。
 - **阶段 1 专题一（张量布局）已验收**：`tests/test_tensor_layout.py` 共 5 个测试，覆盖共享内存、view 的拆分与合并条件、expand 零步长、view 修改可见，以及用步长公式手动取值。项目已引入 ruff（`ruff format`、`ruff check`），提交前运行。
-- **专题二进行中**：`src/gpt/fundamentals/scalar_autograd.py` 中的 `Value` 已支持加法、乘法、闭包形式的 `_backward`，以及基于 DFS 拓扑排序的 `backward()`。`tests/test_scalar_autograd.py` 有 3 个测试，与 torch 对照叶子节点的梯度：示例表达式、多个节点使用同一输入、中间节点被重复使用。已验证改用正序调用时 3 个测试都会失败。
-- **下一项**：补充幂、tanh、减法、取负、除法，以及与普通数字的混合运算（含 `__radd__`/`__rmul__`），每种运算都与 torch 对照。
+- **阶段 1 专题二（标量自动求导引擎）已验收**：`src/gpt/fundamentals/scalar_autograd.py` 约 110 行，支持加、乘、幂、tanh、取负、减、除，可与普通数字混合运算（含 4 个反射方法），`backward()` 基于 DFS 拓扑排序。`tests/test_scalar_autograd.py` 共 11 个测试用例（含 parametrize），全部与 torch 对照叶子节点梯度。已验证：改用正序调用、删掉 tanh 的 `_backward` 时，相应测试都会失败。
+- **下一项**：专题三，手写 Linear、softmax+交叉熵、LayerNorm、GELU 的反向（`torch.autograd.Function`），用 float64 运行 `gradcheck`，重点推导交叉熵对 logits 的梯度等于 softmax − onehot。
 
 ## 进度记录
 
@@ -119,3 +119,7 @@
 | 2026-12-02 | 审阅 `Value` 初版，发现：放在了 `src/fundamentals`（可编辑安装下碰巧能导入，打包时会缺失）、两个 `__init__` 互相覆盖、`__repr__` 用 print 而非 return、`_prev` 用了列表、叶子节点构造不便。移动文件夹时编辑器仍开着旧路径，导致出现两份文件。用户修正后 ruff 通过。手算 6 个梯度 `-2, 4, -2, -2, 6, -4` 全对，前向检查三项正确。 | 用户补充 dL/da 的推导和 `_prev` 链的解释；用闭包实现 `_backward`，手动按逆序调用并核对梯度。 |
 | 2026-12-02 | 用户正确推导 dL/da 的链式法则。讲解"上游梯度"按梯度流向命名（即 dL/d(out)），以及 `+=` 用于累加多条路径（残差、权重共享），清零是它的代价，也是梯度累积的基础。用户实现加法和乘法的 `_backward`，代码正确。逆序手动调用得到 6 个梯度与手算一致；顺序反过来时 e、c、a、b 的梯度均为 0；`a+a` 得 2，`a*a` 得 6。讲解类级属性注解与 `__init__` 赋值的区别。 | 用户解释顺序反过来时梯度为 0 的原因；实现基于拓扑排序的 `backward()`，并编写对照 torch 的测试。 |
 | 2026-12-02 | 用户正确解释逆序调用时梯度为 0。`backward()` 初版按正序调用，结果和手动顺序反过来时相同；且用一个列表同时做访问判断和拓扑排序。修正为 `reversed(topo)`，并拆分 `visited` 集合与 `topo` 列表。测试初版写死手算值，改为与 torch 对照；先后遇到读取非叶子张量 `.grad` 得到 None 的问题（`d_t`、`z_t`），讲解 torch 只保存叶子节点的梯度。两个场景共用 `a` 时梯度跨 `backward()` 累加为 13。9 个测试和 ruff 检查全部通过，已提交。 | 补充更多运算。 |
+| 2026-12-04 | 审阅 `__pow__` 初版（跳过了推导步骤）：局部导数按指数函数求成 aⁿ·ln a，且误写为 `math.log(math.e, a)`（即 1/ln a）；缺少 `out.grad` 并用了 `=`；`isinstance(x, int or float)` 实际只检查 int；`(self)` 不是元组；参数名 `pow` 遮蔽内置函数。另外，`__mul__` 的注解 `"Value" \| float` 在 Python 3.13 中会在定义时求值，导致整个模块导入失败。 | 用户区分幂函数与指数函数并推导 d(aⁿ)/da，修正以上问题。 |
+| 2026-12-04 | 用户修正 `__pow__`，局部导数 n·aⁿ⁻¹ 与 torch 对照 5 组（含负指数和小数指数）一致。讲解 `float` 注解包含 int（PYI041）、`assert` 与 `raise TypeError` 的区别、tanh 导数推导与饱和、特殊方法不可自造（用普通方法 `tanh`）。实现 tanh、取负、减法、除法和反射方法：`tanh` 曾用 `=`（已改为 `+=`），`__add__` 曾缺数字包装；`__rsub__`/`__rtruediv__` 写成 `other - self`，导致无限递归。其余运算与 torch 对照一致。 | 用户修正两个反射方法，补充文档字符串和测试。 |
+| 2026-12-04 | 讲解反射方法的调用时机（左操作数返回 NotImplemented 后才调用右操作数的 `__rxxx__`）。用户修正递归问题，补写 4 个测试，13 个全部通过。审阅发现：`test_pow_and_tanh`（a³=27）和 `test_neuron`（输入 49）都使 tanh 饱和，torch 梯度恰为 0，即使把 tanh 的 `_backward` 整个删掉，这两个测试也会通过（已实测）；`test_composite_ops` 只除以数字，没有覆盖 Value/Value 的除法和减法；`test_mixed_with_numbers` 让三次 backward 的梯度叠加；文档字符串过简；ruff 有 1 个 UP034 和 2 个文件需要格式化。 | 用户改用不饱和的输入，补充覆盖并修复格式。 |
+| 2026-12-05 | 按用户要求，助手把两个 tanh 测试的输入改到非饱和区，复验删掉 tanh 的 `_backward` 后两个测试都会失败。用户用 parametrize 改写组合运算和混合运算的测试（`-x` 改为 `-x + y`，使两个叶子节点都参与），`test_neuron` 改用 zip 逐个比较并附带出错参数名，补齐文档字符串。17 个测试和 ruff 检查全部通过，已提交。专题二完成。 | 专题三：手写反向与 gradcheck。 |
