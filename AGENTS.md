@@ -99,7 +99,9 @@
 - **已完成**：阶段 0 已验收并打 `stage-0` 标签（`a4d8527`）。环境为 torch 2.15.0+cu134、numpy 2.5.5、pytest 9.2.0；`tests/test_device.py` 验证 CPU 与 GPU 一致；`scripts/benchmark_matmul.py` 测得 float32 矩阵乘法约 9 TFLOPS，作为阶段 4 bf16 的对照基准。
 - **阶段 1 专题一（张量布局）已验收**：`tests/test_tensor_layout.py` 共 5 个测试，覆盖共享内存、view 的拆分与合并条件、expand 零步长、view 修改可见，以及用步长公式手动取值。项目已引入 ruff（`ruff format`、`ruff check`），提交前运行。
 - **阶段 1 专题二（标量自动求导引擎）已验收**：`src/gpt/fundamentals/scalar_autograd.py` 约 110 行，支持加、乘、幂、tanh、取负、减、除，可与普通数字混合运算（含 4 个反射方法），`backward()` 基于 DFS 拓扑排序。`tests/test_scalar_autograd.py` 共 11 个测试用例（含 parametrize），全部与 torch 对照叶子节点梯度。已验证：改用正序调用、删掉 tanh 的 `_backward` 时，相应测试都会失败。
-- **下一项**：专题三，手写 Linear、softmax+交叉熵、LayerNorm、GELU 的反向（`torch.autograd.Function`），用 float64 运行 `gradcheck`，重点推导交叉熵对 logits 的梯度等于 softmax − onehot。
+- **专题三进行中**：手写 Linear、softmax+交叉熵、LayerNorm、GELU 的反向（`torch.autograd.Function`），代码放在 `src/gpt/fundamentals/manual_grad.py`，测试放在 `tests/test_manual_grad.py`，用 float64 运行 `gradcheck`。
+- **Linear 已完成**：`LinearFunction` 前向与 `F.linear` 一致，gradcheck 通过，`grad_fn` 为自定义节点；把 grad_weight 改错时 gradcheck 会失败。
+- **下一项**：softmax + 交叉熵。推导 dL/dlogits = (softmax(logits) − onehot(target)) / N，实现融合的 `CrossEntropyFunction`，测试使用 `torch.randn` 生成的输入。
 
 ## 进度记录
 
@@ -123,3 +125,7 @@
 | 2026-12-04 | 用户修正 `__pow__`，局部导数 n·aⁿ⁻¹ 与 torch 对照 5 组（含负指数和小数指数）一致。讲解 `float` 注解包含 int（PYI041）、`assert` 与 `raise TypeError` 的区别、tanh 导数推导与饱和、特殊方法不可自造（用普通方法 `tanh`）。实现 tanh、取负、减法、除法和反射方法：`tanh` 曾用 `=`（已改为 `+=`），`__add__` 曾缺数字包装；`__rsub__`/`__rtruediv__` 写成 `other - self`，导致无限递归。其余运算与 torch 对照一致。 | 用户修正两个反射方法，补充文档字符串和测试。 |
 | 2026-12-04 | 讲解反射方法的调用时机（左操作数返回 NotImplemented 后才调用右操作数的 `__rxxx__`）。用户修正递归问题，补写 4 个测试，13 个全部通过。审阅发现：`test_pow_and_tanh`（a³=27）和 `test_neuron`（输入 49）都使 tanh 饱和，torch 梯度恰为 0，即使把 tanh 的 `_backward` 整个删掉，这两个测试也会通过（已实测）；`test_composite_ops` 只除以数字，没有覆盖 Value/Value 的除法和减法；`test_mixed_with_numbers` 让三次 backward 的梯度叠加；文档字符串过简；ruff 有 1 个 UP034 和 2 个文件需要格式化。 | 用户改用不饱和的输入，补充覆盖并修复格式。 |
 | 2026-12-05 | 按用户要求，助手把两个 tanh 测试的输入改到非饱和区，复验删掉 tanh 的 `_backward` 后两个测试都会失败。用户用 parametrize 改写组合运算和混合运算的测试（`-x` 改为 `-x + y`，使两个叶子节点都参与），`test_neuron` 改用 zip 逐个比较并附带出错参数名，补齐文档字符串。17 个测试和 ruff 检查全部通过，已提交。专题二完成。 | 专题三：手写反向与 gradcheck。 |
+| 2026-12-05 | 开始专题三。讲解张量反向的输入输出（grad_out 与原张量同形状）、下标推导法、向量-雅可比积、`autograd.Function` 的 `ctx.save_for_backward` 与 `apply`，以及 gradcheck 的数值求导原理和为何需要 float64。以 dL/dx = g @ W 作示例。 | 用户推导 dL/dW、dL/db，实现 `LinearFunction` 并通过 gradcheck。 |
+| 2026-12-05 | 用户得出 dW = g.T @ x、db = g.sum(0)。追问较多，依次讲解：W 存为 (out, in) 时下标为 W[o,i]（与 HF Conv1D 的 (in,out) 对比）、L 的含义、偏导中只有含目标变量的项留下、求和维度由"影响哪些输出"决定、求和式写回矩阵时按被求和下标的位置决定是否转置、`sum(dim)` 消去该维、广播即 expand，反向为求和（B = 1 @ bᵀ 验证）、完整雅可比矩阵是 N 个 W 组成的块对角矩阵（GPT-2 MLP 约 10 TB，而 VJP 约 3 MB）、为何必须继承 `autograd.Function`。用户实现 `LinearFunction`：前向与 `F.linear` 一致，gradcheck 通过，`grad_fn` 为自定义节点；类名误拼为 `LinearFuntion`。讲解 ctx 和 `apply` 的执行过程（ctx 即 grad_fn 节点，每次调用各一个；`save_for_backward` 有原地修改检查）。 | 修正类名和命名，补注解与形状注释，编写测试。 |
+| 2026-12-06 | 用户修正类名、命名、注解与文档字符串；助手按要求统一形状注释的括号，并改正 `weight.T` 的形状。讲解 `grad_fn`、形状注释位置、`F.linear` 与 `apply` 的参数、gradcheck 的必要性、`type(...).__name__`、张量 `==` 逐元素比较导致 assert 报错。3 个 Linear 测试通过（共 20 个），已验证把 grad_weight 乘 2 时 gradcheck 失败。待改：未固定随机种子、三处重复构造输入、未使用的 pytest 导入、import 顺序与格式。 | 用户整理测试后提交 Linear；进入 softmax + 交叉熵。 |
+| 2026-12-06 | 讲解 `_backward` 的意义（延迟执行、闭包、各节点自带求导使引擎与运算解耦）。用户改用 randn 并修复 ruff；按用户要求，助手加入固定种子的 `make_linear_inputs()`、去掉 gradcheck 前多余的 assert、补文档字符串空行，复验改错时 gradcheck 失败，已提交。 | softmax + 交叉熵。 |
