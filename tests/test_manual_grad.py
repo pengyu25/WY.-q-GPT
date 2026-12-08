@@ -1,7 +1,11 @@
 import torch
 import torch.nn.functional as F
 
-from gpt.fundamentals.manual_grad import CrossEntropyFunction, LinearFunction
+from gpt.fundamentals.manual_grad import (
+    CrossEntropyFunction,
+    LayerNormFunction,
+    LinearFunction,
+)
 
 
 def make_linear_inputs() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -69,3 +73,49 @@ def test_cross_entropy_large_logits():
 
     # 在值既不是 inf、也不是 nan 时才返回 True
     assert torch.isfinite(loss)
+
+
+def make_layer_norm_input():
+    torch.manual_seed(0)
+    x = torch.randn(4, 6, dtype=torch.float64, requires_grad=True)
+    weight = torch.randn(6, dtype=torch.float64, requires_grad=True)
+    bias = torch.randn(6, dtype=torch.float64, requires_grad=True)
+    return x, weight, bias, 1e-5
+
+
+def test_layer_norm_forward_matches_torch():
+    x, weight, bias, eps = make_layer_norm_input()
+    C = x.shape[1]
+    y = LayerNormFunction.apply(x, weight, bias, eps)
+    y_f = F.layer_norm(
+        x, (C,), weight, bias, eps
+    )  # (C,) 表示只对最后一维（长度为 C）归一化
+
+    torch.testing.assert_close(y, y_f)
+
+
+def test_layer_norm_gradcheck():
+    x, weight, bias, eps = make_layer_norm_input()
+
+    torch.autograd.gradcheck(
+        lambda x, weight, bias: LayerNormFunction.apply(x, weight, bias, eps),
+        (x, weight, bias),
+    )
+
+
+def test_layer_norm_grad_x_rows_sum_to_zero():
+    # Σ_i dx[n, i] = Σ_i dxc[n, i] − C × mean(dxc[n])
+    #              = Σ_i dxc[n, i] − C × (1/C) × Σ_i dxc[n, i]
+    #              = 0
+    x, weight, bias, eps = make_layer_norm_input()
+    y = LayerNormFunction.apply(x, weight, bias, eps)
+
+    # v = torch.randn_like(y) 生成一个和 y 形状、dtype、device 都相同的随机张量，元素服从标准正态分布。
+    # backward() 需要从一个标量开始。 y 是 (4, 6) 的张量，不能直接调用。
+    # dL/dy[n, j] = v[n, j]  →  dL/dy = v
+    # 反向传播到 LayerNormFunction 时，传进 backward 的 grad_out 就是这个随机张量 v。
+    (y * torch.randn_like(y)).sum().backward()
+    row_sums = x.grad.sum(1)
+
+    # torch.zeros_like(row_sums) 生成一个和 row_sums 形状、dtype 都相同的全 0 张量
+    torch.testing.assert_close(row_sums, torch.zeros_like(row_sums))

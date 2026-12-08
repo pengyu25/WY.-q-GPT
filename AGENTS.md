@@ -102,7 +102,8 @@
 - **专题三进行中**：手写 Linear、softmax+交叉熵、LayerNorm、GELU 的反向（`torch.autograd.Function`），代码放在 `src/gpt/fundamentals/manual_grad.py`，测试放在 `tests/test_manual_grad.py`，用 float64 运行 `gradcheck`。
 - **Linear 已完成**：`LinearFunction` 前向与 `F.linear` 一致，gradcheck 通过，`grad_fn` 为自定义节点；把 grad_weight 改错时 gradcheck 会失败。
 - **softmax + 交叉熵已完成**：`CrossEntropyFunction` 用 logsumexp 实现数值稳定的前向，反向为 (p − onehot)/N × grad_out。3 个测试：与 `F.cross_entropy` 对照、gradcheck、logits×1000 时结果有限。已验证：去掉 /N 时 gradcheck 失败，换成朴素 softmax 时大数值测试失败。用户的学习笔记保留在代码注释中。
-- **下一项**：LayerNorm。推导对输入、weight、bias 的梯度，实现 `LayerNormFunction` 并通过 gradcheck。
+- **LayerNorm 已完成**：`LayerNormFunction` 按 5 步分解实现前向与反向，3 个测试：与 `F.layer_norm` 对照、gradcheck、dx 每行之和为 0。已验证改用无偏方差时前向测试失败。注意它只对 dim=1 归一化，用于 (B, T, C) 时需先 view 成 (B×T, C)。
+- **下一项**：GELU（GPT-2 使用 tanh 近似）。推导导数，实现 `GELUFunction` 并通过 gradcheck，测试输入覆盖正负区域。完成后专题三与阶段 1 验收。
 
 ## 进度记录
 
@@ -131,3 +132,6 @@
 | 2026-12-06 | 用户修正类名、命名、注解与文档字符串；助手按要求统一形状注释的括号，并改正 `weight.T` 的形状。讲解 `grad_fn`、形状注释位置、`F.linear` 与 `apply` 的参数、gradcheck 的必要性、`type(...).__name__`、张量 `==` 逐元素比较导致 assert 报错。3 个 Linear 测试通过（共 20 个），已验证把 grad_weight 乘 2 时 gradcheck 失败。待改：未固定随机种子、三处重复构造输入、未使用的 pytest 导入、import 顺序与格式。 | 用户整理测试后提交 Linear；进入 softmax + 交叉熵。 |
 | 2026-12-06 | 讲解 `_backward` 的意义（延迟执行、闭包、各节点自带求导使引擎与运算解耦）。用户改用 randn 并修复 ruff；按用户要求，助手加入固定种子的 `make_linear_inputs()`、去掉 gradcheck 前多余的 assert、补文档字符串空行，复验改错时 gradcheck 失败，已提交。 | softmax + 交叉熵。 |
 | 2026-12-07 | 用户推导出 ∂L_n/∂z_k = p_k − 1[k=t]（第二项曾漏掉 exp 和链式法则的内层导数），讲解自然对数、logsumexp 不可拆、onehot 的含义与 `num_classes`、`math` 不能用于张量、`keepdim` 与广播方向、高级索引 `log_p[arange(N), target]`、返回 None 的原因。`CrossEntropyFunction` 经多轮修正（形状读取、非标量损失、漏乘 grad_out）后：前向与 `F.cross_entropy` 一致、gradcheck 通过、grad_out=0.25 时梯度正确、logits×1000 时损失有限。按用户要求，助手补充形状注释并整理 grad_logits，学习笔记保留在代码注释中。更正了"gradcheck 必须用 lambda"的说法（实测它会跳过不需要梯度的输入）。测试 6 个通过，但大数值测试用 `!= inf` 判断，已实测朴素 softmax 得到 nan 时它仍通过。 | 用户改用 `torch.isfinite`，修正文档字符串与格式后提交。 |
+| 2026-12-07 | 用户改用 `torch.isfinite` 并整理测试；复验朴素 softmax 时大数值测试失败、去掉 /N 时 gradcheck 失败，已提交 `678ec4d`。开始 LayerNorm：把前向拆成 5 个简单步骤，先推导 dβ、dγ、dx̂。 | 用户推导 dβ、dγ、dx̂，再逐步反推 dx。 |
+| 2026-12-07 | 讲解有偏与无偏方差、逐元素乘法的广播、归约运算改变形状（前向归约↔反向广播）。用户逐步推导 LayerNorm 反向：dγ 曾误用 x、dvar 的局部导数曾误写为 var·2xc、dμ 曾漏负号和求和，均已纠正；最终 dx = dxc − mean(dxc)，并给出完整推导与"每行梯度和为 0"的解释。`LayerNormFunction` 初版两处把梯度变量与前向变量混用（`x_hat`/`grad_x_hat`、`rstd`/`grad_rstd`），gradcheck 失败；修正后前向与 `F.layer_norm` 一致、gradcheck 通过，dx 每行之和约 1e-16。 | 编写 LayerNorm 测试后提交。 |
+| 2026-12-07 | 讲解 `normalized_shape` 按位置对应最后几维、N=C 时的风险、每行梯度和为 0 的两种证明（代数与平移不变性）、`randn_like` 构造随机 grad_out、期望为 0 时只有 atol 起作用。用户完成 3 个 LayerNorm 测试，26 个测试和 ruff 全部通过，已提交。 | GELU。 |
