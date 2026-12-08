@@ -3,6 +3,7 @@ import torch.nn.functional as F
 
 from gpt.fundamentals.manual_grad import (
     CrossEntropyFunction,
+    GELUFunction,
     LayerNormFunction,
     LinearFunction,
 )
@@ -75,7 +76,8 @@ def test_cross_entropy_large_logits():
     assert torch.isfinite(loss)
 
 
-def make_layer_norm_input():
+def make_layer_norm_inputs() -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
+    """固定随机种子，生成 LayerNorm 的 float64 输入：x (4, 6)、weight (6,)、bias (6,)。"""
     torch.manual_seed(0)
     x = torch.randn(4, 6, dtype=torch.float64, requires_grad=True)
     weight = torch.randn(6, dtype=torch.float64, requires_grad=True)
@@ -84,7 +86,7 @@ def make_layer_norm_input():
 
 
 def test_layer_norm_forward_matches_torch():
-    x, weight, bias, eps = make_layer_norm_input()
+    x, weight, bias, eps = make_layer_norm_inputs()
     C = x.shape[1]
     y = LayerNormFunction.apply(x, weight, bias, eps)
     y_f = F.layer_norm(
@@ -95,7 +97,7 @@ def test_layer_norm_forward_matches_torch():
 
 
 def test_layer_norm_gradcheck():
-    x, weight, bias, eps = make_layer_norm_input()
+    x, weight, bias, eps = make_layer_norm_inputs()
 
     torch.autograd.gradcheck(
         lambda x, weight, bias: LayerNormFunction.apply(x, weight, bias, eps),
@@ -107,7 +109,7 @@ def test_layer_norm_grad_x_rows_sum_to_zero():
     # Σ_i dx[n, i] = Σ_i dxc[n, i] − C × mean(dxc[n])
     #              = Σ_i dxc[n, i] − C × (1/C) × Σ_i dxc[n, i]
     #              = 0
-    x, weight, bias, eps = make_layer_norm_input()
+    x, weight, bias, eps = make_layer_norm_inputs()
     y = LayerNormFunction.apply(x, weight, bias, eps)
 
     # v = torch.randn_like(y) 生成一个和 y 形状、dtype、device 都相同的随机张量，元素服从标准正态分布。
@@ -119,3 +121,25 @@ def test_layer_norm_grad_x_rows_sum_to_zero():
 
     # torch.zeros_like(row_sums) 生成一个和 row_sums 形状、dtype 都相同的全 0 张量
     torch.testing.assert_close(row_sums, torch.zeros_like(row_sums))
+
+
+def make_gelu_inputs() -> torch.Tensor:
+    """固定随机种子，生成 GELUFunction 的 float64 输入: x (4, 6)。"""
+    torch.manual_seed(0)
+    # requires_grad_(True) 放在外面是为了让x成为叶子节点
+    x = (3 * torch.randn(4, 6, dtype=torch.float64)).requires_grad_(True)
+    return x
+
+
+def test_gelu_forward_matches_torch():
+    x = make_gelu_inputs()
+    gelu = GELUFunction.apply(x)
+    gelu_f = F.gelu(x, approximate="tanh")
+
+    torch.testing.assert_close(gelu, gelu_f)
+
+
+def test_gelu_gradcheck():
+    x = make_gelu_inputs()
+
+    torch.autograd.gradcheck(GELUFunction.apply, (x,))

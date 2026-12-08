@@ -1,5 +1,10 @@
+import math
+
 import torch
 import torch.nn.functional as F
+
+GELU_TANH_COEF = 0.044715
+SQRT_2_OVER_PI = math.sqrt(2 / math.pi)
 
 
 class LinearFunction(torch.autograd.Function):
@@ -76,6 +81,7 @@ class LayerNormFunction(torch.autograd.Function):
         ctx, x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor, eps: float
     ) -> torch.Tensor:
         """LayerNorm的前向传播
+
         xc   = x - μ              (N, C)    减去均值，μ = mean(x)
         var  = mean(xc²)          (N, 1)    方差
         rstd = (var + ε)^(-1/2)   (N, 1)    标准差的倒数
@@ -95,6 +101,7 @@ class LayerNormFunction(torch.autograd.Function):
         ctx, grad_out: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, None]:
         """LayerNorm的反向传播
+
         dβ    = g.sum(0)                              (C,)
         dγ    = (g * x̂).sum(0)                        (C,)
         dx̂    = g * γ                                 (N, C)
@@ -113,3 +120,39 @@ class LayerNormFunction(torch.autograd.Function):
         grad_xc = grad_x_hat * rstd + grad_var * (2 / C) * xc
         grad_x = grad_xc - grad_xc.mean(1, keepdim=True)
         return grad_x, grad_weight, grad_bias, None
+
+
+class GELUFunction(torch.autograd.Function):
+    """手写GELU计算类 (tanh 近似版本，不是 erf 精确版)
+
+    形状：GELU 是逐元素运算，任意形状的输入都可以，输出和输入形状相同。
+    """
+
+    @staticmethod
+    def forward(ctx, x: torch.Tensor) -> torch.Tensor:
+        """GELU的前向传播
+
+        u    = √(2/π) * (x + 0.044715 x³)
+        t    = tanh(u)
+        gelu = 0.5 * x * (1 + t)
+        """
+        u = SQRT_2_OVER_PI * (x + GELU_TANH_COEF * torch.pow(x, 3))
+        t = torch.tanh(u)
+        gelu = 0.5 * x * (1 + t)
+        ctx.save_for_backward(x, t)
+        return gelu
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor) -> torch.Tensor:
+        """GELU的反向传播
+
+        grad_t = grad_out * 0.5 * x                           dL/dt
+        grad_u = grad_t * (1 - t²)                            dL/du
+        grad_x = grad_out * 0.5 * (1 + t) + grad_u * du/dx    dL/dx，两条路径相加
+        """
+        x, t = ctx.saved_tensors
+        grad_t = grad_out * 0.5 * x
+        grad_u = grad_t * (1 - t**2)
+        du_dx = SQRT_2_OVER_PI * (1 + 3 * GELU_TANH_COEF * x**2)
+        grad_x = grad_out * 0.5 * (1 + t) + grad_u * du_dx
+        return grad_x
