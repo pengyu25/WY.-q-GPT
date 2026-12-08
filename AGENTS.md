@@ -101,7 +101,8 @@
 - **阶段 1 专题二（标量自动求导引擎）已验收**：`src/gpt/fundamentals/scalar_autograd.py` 约 110 行，支持加、乘、幂、tanh、取负、减、除，可与普通数字混合运算（含 4 个反射方法），`backward()` 基于 DFS 拓扑排序。`tests/test_scalar_autograd.py` 共 11 个测试用例（含 parametrize），全部与 torch 对照叶子节点梯度。已验证：改用正序调用、删掉 tanh 的 `_backward` 时，相应测试都会失败。
 - **专题三进行中**：手写 Linear、softmax+交叉熵、LayerNorm、GELU 的反向（`torch.autograd.Function`），代码放在 `src/gpt/fundamentals/manual_grad.py`，测试放在 `tests/test_manual_grad.py`，用 float64 运行 `gradcheck`。
 - **Linear 已完成**：`LinearFunction` 前向与 `F.linear` 一致，gradcheck 通过，`grad_fn` 为自定义节点；把 grad_weight 改错时 gradcheck 会失败。
-- **下一项**：softmax + 交叉熵。推导 dL/dlogits = (softmax(logits) − onehot(target)) / N，实现融合的 `CrossEntropyFunction`，测试使用 `torch.randn` 生成的输入。
+- **softmax + 交叉熵已完成**：`CrossEntropyFunction` 用 logsumexp 实现数值稳定的前向，反向为 (p − onehot)/N × grad_out。3 个测试：与 `F.cross_entropy` 对照、gradcheck、logits×1000 时结果有限。已验证：去掉 /N 时 gradcheck 失败，换成朴素 softmax 时大数值测试失败。用户的学习笔记保留在代码注释中。
+- **下一项**：LayerNorm。推导对输入、weight、bias 的梯度，实现 `LayerNormFunction` 并通过 gradcheck。
 
 ## 进度记录
 
@@ -129,3 +130,4 @@
 | 2026-12-05 | 用户得出 dW = g.T @ x、db = g.sum(0)。追问较多，依次讲解：W 存为 (out, in) 时下标为 W[o,i]（与 HF Conv1D 的 (in,out) 对比）、L 的含义、偏导中只有含目标变量的项留下、求和维度由"影响哪些输出"决定、求和式写回矩阵时按被求和下标的位置决定是否转置、`sum(dim)` 消去该维、广播即 expand，反向为求和（B = 1 @ bᵀ 验证）、完整雅可比矩阵是 N 个 W 组成的块对角矩阵（GPT-2 MLP 约 10 TB，而 VJP 约 3 MB）、为何必须继承 `autograd.Function`。用户实现 `LinearFunction`：前向与 `F.linear` 一致，gradcheck 通过，`grad_fn` 为自定义节点；类名误拼为 `LinearFuntion`。讲解 ctx 和 `apply` 的执行过程（ctx 即 grad_fn 节点，每次调用各一个；`save_for_backward` 有原地修改检查）。 | 修正类名和命名，补注解与形状注释，编写测试。 |
 | 2026-12-06 | 用户修正类名、命名、注解与文档字符串；助手按要求统一形状注释的括号，并改正 `weight.T` 的形状。讲解 `grad_fn`、形状注释位置、`F.linear` 与 `apply` 的参数、gradcheck 的必要性、`type(...).__name__`、张量 `==` 逐元素比较导致 assert 报错。3 个 Linear 测试通过（共 20 个），已验证把 grad_weight 乘 2 时 gradcheck 失败。待改：未固定随机种子、三处重复构造输入、未使用的 pytest 导入、import 顺序与格式。 | 用户整理测试后提交 Linear；进入 softmax + 交叉熵。 |
 | 2026-12-06 | 讲解 `_backward` 的意义（延迟执行、闭包、各节点自带求导使引擎与运算解耦）。用户改用 randn 并修复 ruff；按用户要求，助手加入固定种子的 `make_linear_inputs()`、去掉 gradcheck 前多余的 assert、补文档字符串空行，复验改错时 gradcheck 失败，已提交。 | softmax + 交叉熵。 |
+| 2026-12-07 | 用户推导出 ∂L_n/∂z_k = p_k − 1[k=t]（第二项曾漏掉 exp 和链式法则的内层导数），讲解自然对数、logsumexp 不可拆、onehot 的含义与 `num_classes`、`math` 不能用于张量、`keepdim` 与广播方向、高级索引 `log_p[arange(N), target]`、返回 None 的原因。`CrossEntropyFunction` 经多轮修正（形状读取、非标量损失、漏乘 grad_out）后：前向与 `F.cross_entropy` 一致、gradcheck 通过、grad_out=0.25 时梯度正确、logits×1000 时损失有限。按用户要求，助手补充形状注释并整理 grad_logits，学习笔记保留在代码注释中。更正了"gradcheck 必须用 lambda"的说法（实测它会跳过不需要梯度的输入）。测试 6 个通过，但大数值测试用 `!= inf` 判断，已实测朴素 softmax 得到 nan 时它仍通过。 | 用户改用 `torch.isfinite`，修正文档字符串与格式后提交。 |
