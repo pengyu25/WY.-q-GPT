@@ -95,7 +95,7 @@
 
 ## 当前进度
 
-- **当前阶段**：阶段 1。
+- **当前阶段**：阶段 2。
 - **已完成**：阶段 0 已验收并打 `stage-0` 标签（`a4d8527`）。环境为 torch 2.15.0+cu134、numpy 2.5.5、pytest 9.2.0；`tests/test_device.py` 验证 CPU 与 GPU 一致；`scripts/benchmark_matmul.py` 测得 float32 矩阵乘法约 9 TFLOPS，作为阶段 4 bf16 的对照基准。
 - **阶段 1 专题一（张量布局）已验收**：`tests/test_tensor_layout.py` 共 5 个测试，覆盖共享内存、view 的拆分与合并条件、expand 零步长、view 修改可见，以及用步长公式手动取值。项目已引入 ruff（`ruff format`、`ruff check`），提交前运行。
 - **阶段 1 专题二（标量自动求导引擎）已验收**：`src/gpt/fundamentals/scalar_autograd.py` 约 110 行，支持加、乘、幂、tanh、取负、减、除，可与普通数字混合运算（含 4 个反射方法），`backward()` 基于 DFS 拓扑排序。`tests/test_scalar_autograd.py` 共 11 个测试用例（含 parametrize），全部与 torch 对照叶子节点梯度。已验证：改用正序调用、删掉 tanh 的 `_backward` 时，相应测试都会失败。
@@ -105,7 +105,9 @@
 - **LayerNorm 已完成**：`LayerNormFunction` 按 5 步分解实现前向与反向，3 个测试：与 `F.layer_norm` 对照、gradcheck、dx 每行之和为 0。已验证改用无偏方差时前向测试失败。注意它只对 dim=1 归一化，用于 (B, T, C) 时需先 view 成 (B×T, C)。
 - **GELU 已完成**：`GELUFunction` 为 tanh 近似版本（与 GPT-2 一致），常量 `SQRT_2_OVER_PI`、`GELU_TANH_COEF` 定义在模块开头。2 个测试：与 `F.gelu(x, approximate="tanh")` 对照、gradcheck，输入为 3×randn 以覆盖正负区域。已验证：与 erf 精确版对照时前向不一致，去掉经过 t 的路径时 gradcheck 失败。
 - **阶段 1 已验收**：自写标量引擎与 torch 梯度一致；Linear、交叉熵、LayerNorm、GELU 的手写反向全部通过 gradcheck。共 28 个测试，ruff 检查通过。
-- **下一项**：打 `stage-1` 标签，进入阶段 2（GPT-2 模型）。
+- **阶段 1 已打标签** `stage-1`（`daddd62`）。
+- **GPTConfig 与参数量公式已完成**：`src/gpt/model.py` 中的 `GPTConfig`（dataclass）和 `count_parameters`，公式 VC + TC + L(12C² + 13C) + 2C；`tests/test_model.py` 有 2 个测试（默认配置为 124,439,808、层数缩放），已验证把 L 写死成 12 时缩放测试失败。
+- **下一项**：√d_head 专题。推导 q、k 各分量独立且方差为 1 时点积方差为 d_head，用统计实验验证；再实验对比缩放前后 softmax 的饱和程度。然后实现 `CausalSelfAttention`（合并的 c_attn，拆头用 view/transpose）。
 
 ## 进度记录
 
@@ -139,3 +141,6 @@
 | 2026-12-07 | 讲解 `normalized_shape` 按位置对应最后几维、N=C 时的风险、每行梯度和为 0 的两种证明（代数与平移不变性）、`randn_like` 构造随机 grad_out、期望为 0 时只有 atol 起作用。用户完成 3 个 LayerNorm 测试，26 个测试和 ruff 全部通过，已提交。 | GELU。 |
 | 2026-12-07 | 用户推导出 tanh 近似 GELU 的导数 0.5(1+t) + 0.5x(1−t²)·√(2/π)(1+3·0.044715x²)，与 torch 在 [−4, 4] 上一致（最大误差约 6e-17）；书面写法有一处括号未闭合。提醒 `F.gelu` 默认是 erf 精确版，需传 `approximate="tanh"`（两者最大相差约 4e-4）。 | 用户实现 `GELUFunction` 与测试。 |
 | 2026-12-08 | `GELUFunction` 初版：对浮点数调用 `torch.sqrt` 报错、误把 `torch.rsqrt`（平方根倒数）当平方、局部导数用了 `grad_` 前缀。修正后改为从 grad_out 逐步回传，常量提到模块开头；辅助函数曾命名为 `test_gelu_inputs` 被 pytest 当成测试并警告，已改名。28 个测试、ruff 全部通过，无警告，已提交。阶段 1 验收通过。 | 打 `stage-1` 标签，进入阶段 2。 |
+| 2026-12-08 | 用户打 `stage-1` 标签。开始阶段 2，讲解 GPT-2 124M 的 5 个配置项与各模块的参数形状，安排手算参数量和 `GPTConfig`。 | 用户报告各部分参数量与总数，实现 `GPTConfig` 和参数量公式函数。 |
+| 2026-12-08 | 用户手算参数量：wte、wpe、每个 Block 各部分全对，每个 Block 为 12C² + 13C = 7,087,872，12 层共 85,054,464；`ln_f` 曾误以为是 ln_1 + ln_2，纠正为独立的 2C；讲解权重共享使 `lm_head` 计入 0（不共享时约 163M）。总数核对为 124,439,808，公式为 VC + TC + L(12C² + 13C) + 2C（用户初写时把 L 写成了 12）。 | 实现 `GPTConfig` 和 `count_parameters`，编写测试。 |
+| 2026-12-08 | 用户实现 `GPTConfig` 和 `count_parameters`。测试初版传入的是类 `GPTConfig` 而非实例，因 dataclass 默认值保留为类属性而碰巧算对；另有 `congif` 等拼写错误。修正后，按用户要求，助手补充层数缩放测试并整理注释，30 个测试和 ruff 全部通过，已提交。 | √d_head 专题，然后实现 `CausalSelfAttention`。 |
