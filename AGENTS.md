@@ -90,7 +90,6 @@
 
 ## 待深入讲解
 
-- 注意力分数为什么除以 √d_head，在阶段 2 讲解。
 - `nn.Module.to()` 原地迁移参数与 `Tensor.to()` 返回副本的区别，在阶段 2 讲解。
 
 ## 当前进度
@@ -107,7 +106,8 @@
 - **阶段 1 已验收**：自写标量引擎与 torch 梯度一致；Linear、交叉熵、LayerNorm、GELU 的手写反向全部通过 gradcheck。共 28 个测试，ruff 检查通过。
 - **阶段 1 已打标签** `stage-1`（`daddd62`）。
 - **GPTConfig 与参数量公式已完成**：`src/gpt/model.py` 中的 `GPTConfig`（dataclass）和 `count_parameters`，公式 VC + TC + L(12C² + 13C) + 2C；`tests/test_model.py` 有 2 个测试（默认配置为 124,439,808、层数缩放），已验证把 L 写死成 12 时缩放测试失败。
-- **下一项**：√d_head 专题。推导 q、k 各分量独立且方差为 1 时点积方差为 d_head，用统计实验验证；再实验对比缩放前后 softmax 的饱和程度。然后实现 `CausalSelfAttention`（合并的 c_attn，拆头用 view/transpose）。
+- **√d_head 专题已完成**：推导 q·k 的方差为 d、除以 √d 后为 1；`scripts/attention_scaling.py` 实验 1 测得方差/d 在 0.99–1.01，实验 2（d=64、16 个 key）平均最大概率缩放前 0.84、缩放后 0.25，softmax 雅可比矩阵范数 0.18 对 0.30；`tests/test_attention_scaling.py` 用 parametrize 检验 d=16/64/256，已验证误除以 d 时失败。
+- **下一项**：实现 `CausalSelfAttention`（合并的 c_attn、view/transpose 拆头、缩放、因果掩码、softmax、拼回、c_proj），参数名与 HF 一致，测试形状与因果性。
 
 ## 进度记录
 
@@ -144,3 +144,5 @@
 | 2026-12-08 | 用户打 `stage-1` 标签。开始阶段 2，讲解 GPT-2 124M 的 5 个配置项与各模块的参数形状，安排手算参数量和 `GPTConfig`。 | 用户报告各部分参数量与总数，实现 `GPTConfig` 和参数量公式函数。 |
 | 2026-12-08 | 用户手算参数量：wte、wpe、每个 Block 各部分全对，每个 Block 为 12C² + 13C = 7,087,872，12 层共 85,054,464；`ln_f` 曾误以为是 ln_1 + ln_2，纠正为独立的 2C；讲解权重共享使 `lm_head` 计入 0（不共享时约 163M）。总数核对为 124,439,808，公式为 VC + TC + L(12C² + 13C) + 2C（用户初写时把 L 写成了 12）。 | 实现 `GPTConfig` 和 `count_parameters`，编写测试。 |
 | 2026-12-08 | 用户实现 `GPTConfig` 和 `count_parameters`。测试初版传入的是类 `GPTConfig` 而非实例，因 dataclass 默认值保留为类属性而碰巧算对；另有 `congif` 等拼写错误。修正后，按用户要求，助手补充层数缩放测试并整理注释，30 个测试和 ruff 全部通过，已提交。 | √d_head 专题，然后实现 `CausalSelfAttention`。 |
+| 2026-12-08 | 开始 √d_head 专题。讲解期望与方差的三条性质（方差定义、独立变量乘积的期望、独立变量和的方差），以及缩放 aX 的方差为 a²Var(X)。 | 用户推导单项 q_i·k_i 的均值与方差、点积的方差、除以 √d 后的方差，然后做统计实验。 |
+| 2026-12-10 | 用户推导点积方差：曾把 E[q²] 当成 (E[q])² 得到方差 0，纠正后得到 Var = d、缩放后为 1。讲解大小写区分矩阵与向量、`torch.var` 的无偏估计与本场景的关系、样本方差的相对误差约 √(2/n)、einsum、softmax 雅可比矩阵 diag(p) − ppᵀ 及其两种推导、Frobenius 范数、scores 与 weights 的区别。实验 1 初版 q、k 形状写反成 (d, 100000)，结果约 10 万（与推导一致的错误）；修正后方差/d 在 0.99–1.01。实验 2 显示缩放前平均最大概率 0.84、范数 0.18，缩放后 0.25、0.30。按用户要求，助手调整打印格式。测试改用 parametrize，33 个测试与 ruff 全部通过，已提交。√d_head 待讲项已移除。 | 实现 `CausalSelfAttention`。 |
