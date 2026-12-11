@@ -1,4 +1,8 @@
-from gpt.model import GPTConfig, count_parameters
+import pytest
+import torch
+import torch.nn.functional as F
+
+from gpt.model import CausalSelfAttention, GPTConfig, count_parameters
 
 
 def test_gpt2_small_parameter_count():
@@ -12,3 +16,59 @@ def test_parameter_count_scales_with_layers():
     full = count_parameters(GPTConfig())
     half = count_parameters(GPTConfig(n_layer=6))
     assert full - half == 6 * per_block
+
+
+def make_small_config() -> GPTConfig:
+    """创建参数"""
+    config = GPTConfig(block_size=8, n_layer=1, n_head=2, n_embd=8)
+    return config
+
+
+def test_attention_output_shape():
+    torch.manual_seed(0)
+    config = make_small_config()
+    x = torch.randn(2, 6, 8, requires_grad=True)
+    attention = CausalSelfAttention(config)
+    context = attention(x)
+    assert context.shape == (2, 6, 8)
+
+
+def test_attention_is_causal():
+    torch.manual_seed(0)
+    config = make_small_config()
+    attention = CausalSelfAttention(config)
+    x = torch.randn(2, 6, 8, requires_grad=True)
+    context = attention(x)
+    x2 = x.clone()
+    x2[:, -1, :] = torch.randn(2, 8)
+    context2 = attention(x2)
+    torch.testing.assert_close(context[:, :-1, :], context2[:, :-1, :])
+    assert not torch.allclose(context[:, -1, :], context2[:, -1, :])
+
+
+def test_attention_matches_sdpa():
+    torch.manual_seed(0)
+    config = make_small_config()
+    attention = CausalSelfAttention(config)
+    x = torch.randn(2, 6, 8, requires_grad=True)
+
+    B, T, C = x.shape
+    qkv = attention.c_attn(x)
+    q, k, v = qkv.split(C, dim=2)
+    head_dim = config.n_embd // config.n_head
+    q = q.view(B, T, config.n_head, head_dim).transpose(1, 2)
+    k = k.view(B, T, config.n_head, head_dim).transpose(1, 2)
+    v = v.view(B, T, config.n_head, head_dim).transpose(1, 2)
+    y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+    y = y.transpose(1, 2).contiguous().view(B, T, C)
+    context = attention.c_proj(y)
+
+    context2 = attention(x)
+
+    torch.testing.assert_close(context, context2)
+
+
+def test_attention_rejects_indivisible_heads():
+    config = GPTConfig(n_embd=10, n_head=3)
+    with pytest.raises(ValueError):
+        CausalSelfAttention(config)

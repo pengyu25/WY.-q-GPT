@@ -90,7 +90,7 @@
 
 ## 待深入讲解
 
-- `nn.Module.to()` 原地迁移参数与 `Tensor.to()` 返回副本的区别，在阶段 2 讲解。
+- 暂无。
 
 ## 当前进度
 
@@ -107,7 +107,8 @@
 - **阶段 1 已打标签** `stage-1`（`daddd62`）。
 - **GPTConfig 与参数量公式已完成**：`src/gpt/model.py` 中的 `GPTConfig`（dataclass）和 `count_parameters`，公式 VC + TC + L(12C² + 13C) + 2C；`tests/test_model.py` 有 2 个测试（默认配置为 124,439,808、层数缩放），已验证把 L 写死成 12 时缩放测试失败。
 - **√d_head 专题已完成**：推导 q·k 的方差为 d、除以 √d 后为 1；`scripts/attention_scaling.py` 实验 1 测得方差/d 在 0.99–1.01，实验 2（d=64、16 个 key）平均最大概率缩放前 0.84、缩放后 0.25，softmax 雅可比矩阵范数 0.18 对 0.30；`tests/test_attention_scaling.py` 用 parametrize 检验 d=16/64/256，已验证误除以 d 时失败。
-- **下一项**：实现 `CausalSelfAttention`（合并的 c_attn、view/transpose 拆头、缩放、因果掩码、softmax、拼回、c_proj），参数名与 HF 一致，测试形状与因果性。
+- **CausalSelfAttention 已完成**：合并的 `c_attn`、view/transpose 拆头、乘 `head_dim**-0.5`、用 `register_buffer(persistent=False)` 注册的 bool 下三角掩码（前向时取 `[:T, :T]`）、softmax、拼回、`c_proj`；参数名与 HF 一致，`state_dict` 中没有掩码。`tests/test_model.py` 新增 4 个测试：输出形状、因果性（只改最后一个位置时前 T−1 个输出不变、最后一个改变）、与 `F.scaled_dot_product_attention` 对照、头数不能整除时抛出 `ValueError`。已验证：去掉 `masked_fill` 时因果性与 SDPA 测试失败，缩放改为 `head_dim**-1` 时 SDPA 测试失败，去掉整除检查时 `ValueError` 测试失败。共 37 个测试。
+- **下一项**：实现 `MLP`（`c_fc`、tanh 近似 GELU、`c_proj`）和 `Block`（`ln_1`、`attn`、`ln_2`、`mlp`，pre-norm 残差）。
 
 ## 进度记录
 
@@ -146,3 +147,4 @@
 | 2026-12-08 | 用户实现 `GPTConfig` 和 `count_parameters`。测试初版传入的是类 `GPTConfig` 而非实例，因 dataclass 默认值保留为类属性而碰巧算对；另有 `congif` 等拼写错误。修正后，按用户要求，助手补充层数缩放测试并整理注释，30 个测试和 ruff 全部通过，已提交。 | √d_head 专题，然后实现 `CausalSelfAttention`。 |
 | 2026-12-08 | 开始 √d_head 专题。讲解期望与方差的三条性质（方差定义、独立变量乘积的期望、独立变量和的方差），以及缩放 aX 的方差为 a²Var(X)。 | 用户推导单项 q_i·k_i 的均值与方差、点积的方差、除以 √d 后的方差，然后做统计实验。 |
 | 2026-12-10 | 用户推导点积方差：曾把 E[q²] 当成 (E[q])² 得到方差 0，纠正后得到 Var = d、缩放后为 1。讲解大小写区分矩阵与向量、`torch.var` 的无偏估计与本场景的关系、样本方差的相对误差约 √(2/n)、einsum、softmax 雅可比矩阵 diag(p) − ppᵀ 及其两种推导、Frobenius 范数、scores 与 weights 的区别。实验 1 初版 q、k 形状写反成 (d, 100000)，结果约 10 万（与推导一致的错误）；修正后方差/d 在 0.99–1.01。实验 2 显示缩放前平均最大概率 0.84、范数 0.18，缩放后 0.25、0.30。按用户要求，助手调整打印格式。测试改用 parametrize，33 个测试与 ruff 全部通过，已提交。√d_head 待讲项已移除。 | 实现 `CausalSelfAttention`。 |
+| 2026-12-11 | 讲解转置交换 shape 与 stride、`is_contiguous` 的判断标准、注意力所需的线性层、n_embd 须被 n_head 整除的原因、`split` 与 `q @ k.transpose(-2, -1)`。`CausalSelfAttention` 初版有 4 处错误：缺 `super().__init__()`、掩码属性误拼为 `mark` 且与 `register_buffer` 冲突、整除检查写成 `n_embd % n_embd`、`head_dim` 用 `/` 得到浮点数；修正后形状、因果性、SDPA 对照、参数名与 `ValueError` 检查全部通过。编写测试时依次遇到：float64 输入与 float32 参数的 dtype 不一致（借此讲解 `Module.to()` 原地修改、`Tensor.to()` 返回新张量，以及 `to(dtype)` 不转换 bool 缓冲区）、修改最后一个位置需先 `clone()`、前缀切片误写为 `:6`（应为 `:-1`）、SDPA 对照缺少拼回步骤、`pytest.raises` 未配合 `with` 而假通过、with 块中放的是不会报错的 `GPTConfig(...)`。修正后 37 个测试与 ruff 全部通过，三项故意改错检验均按预期失败，已提交。`Module.to()` 待讲项已移除。 | 实现 `MLP` 与 `Block`。 |

@@ -1,5 +1,8 @@
 from dataclasses import dataclass
 
+import torch
+from torch import nn
+
 
 @dataclass
 class GPTConfig:
@@ -31,3 +34,50 @@ def count_parameters(config: GPTConfig) -> int:
     per_block = 12 * C**2 + 13 * C
     final_norm = 2 * C
     return embedding + L * per_block + final_norm
+
+
+class CausalSelfAttention(nn.Module):
+    """多头注意力类"""
+
+    def __init__(self, config: GPTConfig) -> None:
+        super().__init__()
+        # 拆头的方式是把 C 个通道平均分给 n_head 个头，每个头分到 head_dim = C / n_head 个
+        if config.n_embd % config.n_head != 0:
+            raise ValueError("n_embd 需要能被 n_head 整除")
+        self.n_head = config.n_head
+        self.n_embd = config.n_embd
+        self.head_dim = self.n_embd // self.n_head
+        # (B, T, C) → (B, T, 3C), 一次算出所有头的 Q、K、V
+        self.c_attn = nn.Linear(config.n_embd, 3 * config.n_embd)
+        # (B, T, C) → (B, T, C), 把各个头拼回后的结果再做一次投影，混合不同头的信息
+        self.c_proj = nn.Linear(config.n_embd, config.n_embd)
+        mask = torch.tril(
+            torch.ones(config.block_size, config.block_size, dtype=torch.bool)
+        )
+        # 掩码也需要搬到GPU上，用register_buffer 注册
+        # 前两维的 1 可以广播到 (B, n_head)
+        # 按最长的 block_size 构造一次，前向时根据实际长度 T 取前 T 行 T 列：self.mask[:, :, :T, :T]
+        # persistent=False 表示不保存到 state_dict 里
+        self.register_buffer(
+            "mask",
+            mask.view(1, 1, config.block_size, config.block_size),
+            persistent=False,
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        B, T, C = x.shape
+        qkv = self.c_attn(x)  # (B, T, 3C)
+        q, k, v = qkv.split(C, dim=2)  # 各 (B, T, C)
+
+        q = q.view(B, T, self.n_head, self.head_dim).transpose(1, 2)  # (B, nh, T, hd)
+        k = k.view(B, T, self.n_head, self.head_dim).transpose(1, 2)  # (B, nh, T, hd)
+        v = v.view(B, T, self.n_head, self.head_dim).transpose(1, 2)  # (B, nh, T, hd)
+
+        # @ 只对最后两维做矩阵乘法，前面的维度都当作批量维度，各自独立计算, 可以同时算出所有头的结果
+        att = q @ k.transpose(-2, -1) * self.head_dim**-0.5  # (B, nh, T, T)
+        att = att.masked_fill(~self.mask[:, :, :T, :T], float("-inf"))
+        weight = torch.softmax(att, dim=-1)
+        y = weight @ v  # (B, nh, T, hd)
+        y = y.transpose(1, 2).contiguous().view(B, T, C)
+        context = self.c_proj(y)
+        return context
