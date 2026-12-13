@@ -2,7 +2,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gpt.model import CausalSelfAttention, GPTConfig, count_parameters
+from gpt.model import MLP, Block, CausalSelfAttention, GPTConfig, count_parameters
 
 
 def test_gpt2_small_parameter_count():
@@ -72,3 +72,50 @@ def test_attention_rejects_indivisible_heads():
     config = GPTConfig(n_embd=10, n_head=3)
     with pytest.raises(ValueError):
         CausalSelfAttention(config)
+
+
+def test_mlp_output_shape():
+    torch.manual_seed(0)
+    x = torch.randn(2, 6, 8, requires_grad=True)
+    config = make_small_config()
+    y = MLP(config)(x)
+
+    assert x.shape == y.shape
+
+
+def test_block_parameter_count():
+    config = make_small_config()
+    block = Block(config)
+    n_params = sum(p.numel() for p in block.parameters())
+
+    assert n_params == 12 * config.n_embd**2 + 13 * config.n_embd
+
+
+def test_block_is_causal():
+    torch.manual_seed(0)
+    x = torch.randn(2, 6, 8, requires_grad=True)
+    x2 = x.clone()
+    x2[:, -1, :] = torch.randn(2, 8)
+    config = make_small_config()
+    block = Block(config)
+    y = block(x)
+    y2 = block(x2)
+
+    torch.testing.assert_close(y[:, :-1, :], y2[:, :-1, :])
+    assert not torch.allclose(y[:, -1, :], y2[:, -1, :])
+
+
+def test_block_identity_when_branches_are_zero():
+    # 两个子层的输出投影全为 0 时，pre-norm 的残差路径使输出严格等于输入；
+    # 去掉残差（输出为 0）或改成 post-norm（输出为 LN(x)）都会失败
+    torch.manual_seed(0)
+    x = torch.randn(2, 6, 8, requires_grad=True)
+    config = make_small_config()
+    block = Block(config)
+    with torch.no_grad():
+        block.attn.c_proj.weight.zero_()
+        block.attn.c_proj.bias.zero_()
+        block.mlp.c_proj.weight.zero_()
+        block.mlp.c_proj.bias.zero_()
+
+    assert x.equal(block(x))

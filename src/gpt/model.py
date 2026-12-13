@@ -81,3 +81,46 @@ class CausalSelfAttention(nn.Module):
         y = y.transpose(1, 2).contiguous().view(B, T, C)
         context = self.c_proj(y)
         return context
+
+
+class MLP(nn.Module):
+    """逐位置前馈网络：先升到 4C 维，经过 GELU，再投影回 C 维"""
+
+    def __init__(self, config: GPTConfig) -> None:
+        super().__init__()
+        # (B, T, C) → (B, T, 4C)
+        self.c_fc = nn.Linear(config.n_embd, 4 * config.n_embd)
+        # GPT-2 使用 tanh 近似的 GELU；没有参数，属性名不影响加载 HF 权重
+        self.gelu = nn.GELU(approximate="tanh")
+        # (B, T, 4C) → (B, T, C)
+        self.c_proj = nn.Linear(4 * config.n_embd, config.n_embd)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        hidden = self.c_fc(x)  # (B, T, 4C)
+        hidden = self.gelu(hidden)  # (B, T, 4C)
+        return self.c_proj(hidden)  # (B, T, C)
+
+
+class Block(nn.Module):
+    """Transformer Block：pre-norm 结构的注意力子层与 MLP 子层，各带一条残差
+
+    post-norm: x = LN(x + f(x))
+    每个 LN 都会对梯度重新缩放和投影，层数一多，梯度在路上会被反复改变。
+    所以 post-norm 必须用 warmup 和较小的学习率，否则训练容易发散。
+
+    pre-norm: x = x + f(LN(x))
+    x_L = x_0 + f_1(...) + f_2(...) + ... + f_L(...)
+    对 x_0 求导时，其中有一项恰好是单位矩阵，梯度可以直接原样传回第一层。
+    """
+
+    def __init__(self, config: GPTConfig) -> None:
+        super().__init__()
+        self.ln_1 = nn.LayerNorm(config.n_embd)
+        self.attn = CausalSelfAttention(config)
+        self.ln_2 = nn.LayerNorm(config.n_embd)
+        self.mlp = MLP(config)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        x = x + self.attn(self.ln_1(x))
+        x = x + self.mlp(self.ln_2(x))
+        return x
