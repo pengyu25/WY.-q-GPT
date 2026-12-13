@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 
@@ -124,3 +125,50 @@ class Block(nn.Module):
         x = x + self.attn(self.ln_1(x))
         x = x + self.mlp(self.ln_2(x))
         return x
+
+
+class GPT(nn.Module):
+    """GPT类
+
+    输入：idx (B, T)，targets (B, T)(可选)
+    输出：logits (B, T, V)，loss，不传 targets 时 loss 为 None
+    """
+
+    def __init__(self, config: GPTConfig) -> None:
+        super().__init__()
+        self.config = config
+        # wte: token 嵌入，输出：(B, T, C)
+        # wpe: 位置嵌入，输出：(T, C)
+        # h: L 个 block，输出：(B, T, C)
+        # ln_f：最后一次归一化，输出：(B, T, C)
+        self.transformer = nn.ModuleDict(
+            {
+                "wte": nn.Embedding(config.vocab_size, config.n_embd),
+                "wpe": nn.Embedding(config.block_size, config.n_embd),
+                "h": nn.ModuleList([Block(config) for _ in range(config.n_layer)]),
+                "ln_f": nn.LayerNorm(config.n_embd),
+            }
+        )
+        self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
+        self.lm_head.weight = self.transformer.wte.weight  # 与wte共享权重
+
+    def forward(
+        self, idx: torch.Tensor, targets: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        T = idx.shape[1]
+        if T > self.config.block_size:
+            raise ValueError(f"序列长度 {T} 超过 block_size {self.config.block_size}")
+        token_emb = self.transformer.wte(idx)  # (B, T, C)
+        pos = torch.arange(T, device=idx.device)
+        position_emb = self.transformer.wpe(pos)  # (T, C)
+        x = token_emb + position_emb  # (B, T, C)
+        for block in self.transformer.h:
+            x = block(x)  # (B, T, C)
+        x = self.transformer.ln_f(x)  # (B, T, C)
+        logits = self.lm_head(x)  # (B, T, V)
+        loss = None
+        if targets is not None:
+            loss = F.cross_entropy(
+                logits.reshape(-1, self.config.vocab_size), targets.reshape(-1)
+            )
+        return logits, loss

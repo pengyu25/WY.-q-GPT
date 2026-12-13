@@ -2,7 +2,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gpt.model import MLP, Block, CausalSelfAttention, GPTConfig, count_parameters
+from gpt.model import GPT, MLP, Block, CausalSelfAttention, GPTConfig, count_parameters
 
 
 def test_gpt2_small_parameter_count():
@@ -19,8 +19,8 @@ def test_parameter_count_scales_with_layers():
 
 
 def make_small_config() -> GPTConfig:
-    """创建参数"""
-    config = GPTConfig(block_size=8, n_layer=1, n_head=2, n_embd=8)
+    """创建测试用的小配置，各维长度互不相同"""
+    config = GPTConfig(block_size=8, n_layer=1, n_head=2, n_embd=8, vocab_size=50)
     return config
 
 
@@ -119,3 +119,41 @@ def test_block_identity_when_branches_are_zero():
         block.mlp.c_proj.bias.zero_()
 
     assert x.equal(block(x))
+
+
+def test_gpt_parameter_count_matches_formula():
+    # 用默认配置建立真实的 124M 模型，参数量应与公式和 GPT-2 一致；
+    # 若 lm_head 未与 wte 共享权重，会多出 V × C 个参数
+    config = GPTConfig()
+    model = GPT(config)
+    n_params = sum(p.numel() for p in model.parameters())
+
+    assert n_params == count_parameters(config) == 124_439_808
+
+
+def test_gpt_ties_lm_head_to_wte():
+    model = GPT(make_small_config())
+
+    assert model.transformer.wte.weight is model.lm_head.weight
+
+
+def test_gpt_logits_shape_and_loss():
+    torch.manual_seed(0)
+    config = make_small_config()
+    model = GPT(config)
+    ids = torch.randint(0, config.vocab_size, (2, 6))
+    targets = torch.randint(0, config.vocab_size, (2, 6))
+    logits1, loss1 = model(ids)
+    _, loss2 = model(ids, targets)
+
+    assert logits1.shape == (2, 6, config.vocab_size)
+    assert loss1 is None
+    assert loss2.ndim == 0
+
+
+def test_gpt_rejects_too_long_sequence():
+    config = make_small_config()
+    model = GPT(config)
+    x = torch.randint(0, config.vocab_size, (2, config.block_size + 1))
+    with pytest.raises(ValueError):
+        model(x)
