@@ -222,6 +222,35 @@ class GPT(nn.Module):
         model.load_state_dict(new_sd, strict=True)
         return model
 
+    @torch.no_grad()
+    def generate(
+        self,
+        idx: torch.Tensor,
+        max_new_tokens: int,
+        temperature: float = 1.0,
+        top_k: int | None = None,
+        generator: torch.Generator | None = None,
+    ) -> torch.Tensor:
+        """输入: idx (B, T)，输出: (B, T + max_new_tokens)
+
+        不会提前停止，每次都生成正好 max_new_tokens 个 token
+        temperature 为 0 时是贪心生成
+        top_k 为 None 时不截断
+        generator 用于控制随机数，使结果可以复现
+        调用前应该先调用 .eval()
+        """
+        for _ in range(max_new_tokens):
+            idx_cond = idx[:, -self.config.block_size :]
+            logits, _ = self(idx_cond)
+            next_token = sample_next_token(
+                logits=logits[:, -1, :],
+                temperature=temperature,
+                top_k=top_k,
+                generator=generator,
+            )
+            idx = torch.cat((idx, next_token), dim=1)
+        return idx
+
 
 def sample_next_token(
     logits: torch.Tensor,  # (B, V)，最后一个位置的 logits
@@ -236,7 +265,7 @@ def sample_next_token(
     generator 用于控制随机数，使结果可以复现
     """
     if temperature < 0:
-        raise ValueError("传入了负数值的temperature，temperature不能为负")
+        raise ValueError(f"temperature 必须 ≥ 0，收到 {temperature}")
     if temperature == 0:
         token_ids = torch.argmax(logits, dim=-1, keepdim=True)
     else:

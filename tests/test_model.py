@@ -236,3 +236,35 @@ def test_sample_frequencies_match_softmax():
     torch.testing.assert_close(
         freqs, torch.softmax(freq_logits / temperature, dim=-1), atol=0.01, rtol=0
     )
+
+
+def make_small_model():
+    """初始化小参数模型并设置为 eval 模式"""
+    config = make_small_config()
+    model = GPT(config)
+    model.eval()
+    return model, config
+
+
+def test_generate_shape_and_prefix():
+    torch.manual_seed(0)
+    model, config = make_small_model()
+    idx = torch.randint(0, config.vocab_size, (2, 3))
+    out = model.generate(idx, max_new_tokens=5)
+
+    assert out.shape == (2, 8)
+    assert torch.equal(idx, out[:, :3])
+
+
+def test_generate_beyond_block_size():
+    torch.manual_seed(0)
+    model, config = make_small_model()
+    idx = torch.randint(0, config.vocab_size, (2, 6))
+    out = model.generate(idx, max_new_tokens=10)
+
+    assert out.shape == (2, 16)
+
+
+def test_sample_rejects_negative_temperature():
+    with pytest.raises(ValueError):
+        sample_next_token(SAMPLE_LOGITS, temperature=-1)
