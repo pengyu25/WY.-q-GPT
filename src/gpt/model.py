@@ -221,3 +221,34 @@ class GPT(nn.Module):
             new_sd[name] = tensor
         model.load_state_dict(new_sd, strict=True)
         return model
+
+
+def sample_next_token(
+    logits: torch.Tensor,  # (B, V)，最后一个位置的 logits
+    temperature: float = 1.0,  # temperature=0 表示贪心生成
+    top_k: int | None = None,
+    generator: torch.Generator | None = None,
+) -> torch.Tensor:
+    """输入: logits (B, V)，输出: token_ids (B, 1)
+
+    temperature 为 0 时是贪心生成
+    top_k 为 None 时不截断
+    generator 用于控制随机数，使结果可以复现
+    """
+    if temperature < 0:
+        raise ValueError("传入了负数值的temperature，temperature不能为负")
+    if temperature == 0:
+        token_ids = torch.argmax(logits, dim=-1, keepdim=True)
+    else:
+        if top_k is not None:
+            top_k = min(top_k, logits.size(-1))
+            # values：每一行最大的 k 个 logits，从大到小排列
+            # indices：这些值在原来那一行中的位置，也就是 token id
+            values, _ = torch.topk(logits, top_k, dim=-1)
+            threshold = values[:, -1:]  # (B, 1)
+            # logits < threshold 会把 (B, 1) 广播到 (B, V)，得到一个布尔掩码：低于本行阈值的位置为 True
+            logits = logits.masked_fill(logits < threshold, float("-inf"))
+        probs = torch.softmax(logits / temperature, dim=-1)
+        # 输出每一行抽中的类别编号（也就是 token id），dtype 为 long
+        token_ids = torch.multinomial(probs, num_samples=1, generator=generator)
+    return token_ids

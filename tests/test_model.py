@@ -4,7 +4,23 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from gpt.model import GPT, MLP, Block, CausalSelfAttention, GPTConfig, count_parameters
+from gpt.model import (
+    GPT,
+    MLP,
+    Block,
+    CausalSelfAttention,
+    GPTConfig,
+    count_parameters,
+    sample_next_token,
+)
+
+# 测试贪心和 top-k 用，B = 2，V = 5
+SAMPLE_LOGITS = torch.tensor(
+    [
+        [2.0, -1.0, 5.0, 0.5, 3.0],  # argmax = 2，前两名 = {2, 4}
+        [0.5, 4.0, -2.0, 3.5, 1.0],  # argmax = 1，前两名 = {1, 3}
+    ]
+)
 
 
 def test_gpt2_small_parameter_count():
@@ -188,3 +204,35 @@ def test_gpt_init_scales_residual_projections():
     for name, p in model.named_parameters():
         if name.endswith(".bias"):
             assert torch.all(p == 0), name
+
+
+def test_sample_greedy_returns_argmax():
+    logits = SAMPLE_LOGITS
+    token_ids = sample_next_token(logits, temperature=0)
+
+    assert torch.equal(token_ids, logits.argmax(-1, keepdim=True))
+
+
+def test_sample_top_k_only_draws_top_tokens():
+    g = torch.Generator().manual_seed(42)
+    logits = SAMPLE_LOGITS
+    samples = torch.cat(
+        [sample_next_token(logits, top_k=2, generator=g) for _ in range(1000)], dim=1
+    )
+
+    assert set(samples[0].tolist()) == {2, 4}
+    assert set(samples[1].tolist()) == {1, 3}
+
+
+def test_sample_frequencies_match_softmax():
+    g = torch.Generator().manual_seed(42)
+    temperature = 0.7
+    freq_logits = torch.tensor([1.0, 0.0, -0.5, 2.0, 0.3])
+    batched_logits = freq_logits.expand(100000, freq_logits.size(-1))
+    token_ids = sample_next_token(batched_logits, temperature=temperature, generator=g)
+    count = torch.bincount(token_ids.view(-1), minlength=freq_logits.size(-1))
+    freqs = count / 100000
+
+    torch.testing.assert_close(
+        freqs, torch.softmax(freq_logits / temperature, dim=-1), atol=0.01, rtol=0
+    )
