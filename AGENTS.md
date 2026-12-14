@@ -94,7 +94,7 @@
 
 ## 当前进度
 
-- **当前阶段**：阶段 2。
+- **当前阶段**：阶段 3。
 - **已完成**：阶段 0 已验收并打 `stage-0` 标签（`a4d8527`）。环境为 torch 2.15.0+cu134、numpy 2.5.5、pytest 9.2.0；`tests/test_device.py` 验证 CPU 与 GPU 一致；`scripts/benchmark_matmul.py` 测得 float32 矩阵乘法约 9 TFLOPS，作为阶段 4 bf16 的对照基准。
 - **阶段 1 专题一（张量布局）已验收**：`tests/test_tensor_layout.py` 共 5 个测试，覆盖共享内存、view 的拆分与合并条件、expand 零步长、view 修改可见，以及用步长公式手动取值。项目已引入 ruff（`ruff format`、`ruff check`），提交前运行。
 - **阶段 1 专题二（标量自动求导引擎）已验收**：`src/gpt/fundamentals/scalar_autograd.py` 约 110 行，支持加、乘、幂、tanh、取负、减、除，可与普通数字混合运算（含 4 个反射方法），`backward()` 基于 DFS 拓扑排序。`tests/test_scalar_autograd.py` 共 11 个测试用例（含 parametrize），全部与 torch 对照叶子节点梯度。已验证：改用正序调用、删掉 tanh 的 `_backward` 时，相应测试都会失败。
@@ -113,7 +113,9 @@
 - **GPT 已完成**：`GPT` 含 `transformer`（`nn.ModuleDict`：`wte`、`wpe`、`h` 为 `nn.ModuleList`、`ln_f`）与 `lm_head`（无 bias，与 wte 共享权重）；forward 接收 idx (B, T) 与可选 targets，返回 (logits, loss)，超长输入抛出 `ValueError`，位置索引与 idx 同设备。参数名与 HF 一致，实际参数量 124,439,808。新增 4 个测试（默认配置参数量、权重共享、logits 形状与 loss、超长输入），已验证去掉权重共享时前两个失败。共 45 个测试。默认初始化下 124M 模型初始损失约 473（logits 标准差约 27.8），远高于 ln(50257)≈10.82。
 - **GPT-2 初始化已完成**：推导默认初始化下损失约 473 的原因（N(0,1) 向量长度约 √C；输入 token 自身的 logit 约为 C·cosθ，实测 477，其他 token 的 logit 标准差为 σ√C = 27.7，argmax 100% 等于输入 token），以及初始化正确时损失约为 ln V + s²/2（s = 0.02√C ≈ 0.554，预期 10.98，实测 10.97）。`GPT._init_weights` 在 `__init__` 末尾调用：Linear 与 Embedding 权重 std 0.02，`c_proj` 再乘 1/√(2L)，bias 置零，LayerNorm 保持默认；1/√(2L) 的推导写在代码注释中。实验（C=128，L=6/24/96）：有缩放时分支部分方差约 0.0016 不随层数变化，无缩放时为 0.023/0.107/0.451，随 L 线性增长（未写成测试，用户决定）。新增 2 个测试：初始损失与 ln V 相差小于 0.3、`c_proj`/`c_fc` 的 std 与所有 bias 为 0。已验证：不调用初始化时两个测试都失败（损失约 462），去掉缩放或去掉 bias 置零时第二个测试失败。共 47 个测试。
 - **阶段 2 已验收**：参数量 124,439,808；注意力、Block、GPT 的形状与因果性测试通过；初始损失 10.97 ≈ ln(50257)。
-- **下一项**：打 `stage-2` 标签，进入阶段 3：加入 `transformers` 开发依赖，实现 `GPT.from_pretrained` 加载 HF 权重（处理 Conv1D 转置、跳过 `attn.bias` 等缓冲区），与 HF 的 logits 在容差内对照。
+- **阶段 2 已打标签** `stage-2`（`19b7634`，轻量标签）。
+- **HF 权重加载已完成**：`transformers` 5.27.1 作为 dev 依赖，`HF_HOME` 设为 `D:\Cache\huggingface`。HF 与本模型的 state_dict 均为 149 个键、完全一致（5.x 不再含 `attn.bias`/`attn.masked_bias` 缓冲区）。`GPT.from_hf_state_dict` 按模块级常量 `HF_TRANSPOSED` 转置 4 类 Conv1D 权重（`attn.c_proj` 为方阵，形状比较无法发现，必须按名字转置），再 `load_state_dict(strict=True)`；模型代码不依赖 transformers。`tests/test_pretrained.py` 用 `importorskip`、module 级 fixture 与 `slow` 标记（已在 pyproject 注册），随机 (2, 32) 输入的 logits 与 HF 对照，`atol=1e-4, rtol=1e-5`（实测最大绝对误差 6e-5–9e-5、最大相对误差约 1e-6，GPT-2 的 logits 全为 −29 到 −135 的负数）。已验证：漏转置 `attn.c_proj` 时 100% 元素不一致，最大误差 87。共 48 个测试，`-m "not slow"` 时取消选中 1 个。
+- **下一项**：实现生成函数（自回归、temperature、top-k、贪心），讲解采样分布；验收贪心生成与 HF 逐 token 相同。
 
 ## 进度记录
 
@@ -157,3 +159,4 @@
 | 2026-12-12 | 讲解堆叠 Block 不需要完整 GPT、随机种子用于复现与对照、梯度范数 `.grad.norm().item()` 的含义。用户写出 `PostNormBlock` 与初版实验：默认初始化 24 层时 pre-norm 的权重梯度从输入端 709 降到输出端 372，post-norm 约 518 到 413，与助手预测不符。助手补充对照后修正结论：残差保证 dL/dx 不低于输出梯度但不保证各层均匀；post-norm 在深层或大分支时梯度衰减并波动；小初始化下两者初始化时几乎相同。按用户要求，助手重写脚本（记录 dL/dx、初始化方案、argparse、表格输出），已提交。 | 实现 `GPT` 与初始化。 |
 | 2026-12-13 | 讲解 `lm_head` 的作用（隐藏向量与每个 token 的输出向量做点积得到 logits，与 wte 共用一张表、方向相反）、完整的数据流与各步形状、在 `__init__` 中保存 `self.config` 供 forward 使用、`view` 与 `reshape` 的区别（logits 一定连续；`idx[:, 1:]` 不连续时 view 报错、reshape 悄悄复制）。`GPT` 初版：缺少外层 `GPT` 与 `transformer` 前缀、未真正共享权重、直接调用 `ModuleList`（无 forward）、`ln_f` 外多加了残差、`arange` 未指定设备，另有命名、`!= None`、类型注解等问题；修正后参数量、权重共享、参数名、超长报错与 GPU 运行全部正确。测试初版用浮点数作 token id 与 targets（Embedding 需整数下标，cross_entropy 的浮点 target 被当作概率分布）、对整数张量设 `requires_grad`、种子在建模型之后、`tset_` 拼写使测试未被收集。修正后助手把默认配置换到参数量测试（验收 124,439,808）、权重共享测试改用小配置，45 个测试与 ruff 通过，已提交。 | GPT-2 初始化与初始损失验收。 |
 | 2026-12-13 | 讲解 N(0, σ²) 的含义（第二个参数是方差，`nn.init.normal_` 接收标准差）、`wte[v]` 是按 token id 取行。推导默认初始化下损失约 473：用户起初以为模型倾向于其他 token，讲解点积的两种写法、N(0,1) 向量长度 √C、LayerNorm 输出满足 \|h\|² = C、固定 h 与独立随机向量点积的方差 σ²\|h\|²，实测自身 logit 477、其他 logit 标准差 27.7。用户推出 std 0.02 时标准差为 0.02√C、均匀分布时交叉熵为 ln V，补充 ln V + s²/2 的修正。用户推导 1/√(2L)（总方差 2Lσ² → a²·2Lσ²，取 a = 1/√(2L)）。`_init_weights` 初版未被调用、c_proj 的 std 多了平方且对 int 调用 `torch.sqrt`、c_proj 初始化两次；第二版方法名写成 `__init__weights` 触发名称改写、缩放被后一行覆盖；讲解循环内重新赋值与 float 不可变。测试初版对模块调用 `torch.std`、小矩阵波动约 18% 超出容差、按名字遍历可能空跑，讲解 `torch.all(p == 0)`。47 个测试与 ruff 通过，三项故意改错均按预期失败，已提交。阶段 2 验收。 | 打 `stage-2` 标签，进入阶段 3。 |
+| 2026-12-13 | 讲解 HF（Hub 与 transformers 库）及其在本项目中作为参考答案的角色、REPL 的使用与 `...` 续行。用户观察 state_dict：判断一一对应但只检查了单向的前 16 个键；转置的权重漏掉了方阵 `attn.c_proj`；不清楚转置原因，讲解 Conv1D 的 (in, out) 存储。`from_hf_state_dict` 初版把 `c_attn` 拼成 `c_atten`、转置结果只赋给循环变量而未保存；修正后 logits 与 HF 最大差 6e-5、argmax 全同。讲解浮点加法不满足结合律、allclose 的判断条件、rtol 与 atol 的分工（用户误把最大绝对误差当相对容差）、`.eval()` 与 dropout、pytest fixture 与 `importorskip`、slow 标记。测试初版把 `(logits, loss)` 解包反了导致 `None mismatch`，`assert_close` 参数顺序颠倒。助手修正导入排序、文档字符串并为常量补注释，48 个测试与 ruff 通过，已提交。 | 生成函数与贪心对照。 |

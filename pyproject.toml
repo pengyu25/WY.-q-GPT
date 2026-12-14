@@ -27,4 +27,8 @@ torch = [{ index = "pytorch-cu134" }]
 dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.6",
+    "transformers>=5.27.1",
 ]
+
+[tool.pytest.ini_options]
+markers = ["slow: 需要下载或加载大模型的测试"]

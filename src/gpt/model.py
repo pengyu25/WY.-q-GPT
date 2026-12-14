@@ -4,6 +4,14 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+# HF 用 Conv1D 实现的 4 类线性层，权重按 (in, out) 存储，加载时需要转置
+HF_TRANSPOSED = (
+    "attn.c_attn.weight",
+    "attn.c_proj.weight",
+    "mlp.c_fc.weight",
+    "mlp.c_proj.weight",
+)
+
 
 @dataclass
 class GPTConfig:
@@ -191,3 +199,25 @@ class GPT(nn.Module):
                     nn.init.zeros_(module.bias)
             elif isinstance(module, nn.Embedding):
                 nn.init.normal_(module.weight, mean=0.0, std=0.02)
+
+    @classmethod
+    def from_hf_state_dict(cls, hf_state_dict: dict[str, torch.Tensor]) -> "GPT":
+        """用 HF GPT-2 的 state_dict 创建模型
+
+        输入: HF GPT-2 的 state_dict（如 GPT2LMHeadModel.state_dict()）
+        输出: 加载了这份权重的 GPT 模型
+
+        HF 的 GPT-2 用的是 transformers 自定义的 Conv1D 类，权重的储存方式不同
+        nn.Linear: 公式: y = x @ Wᵀ + b，权重: (out, in)
+        Conv1D: 公式: y = x @ W + b，权重: (in, out)
+        attn.c_attn, attn.c_proj, mlp.c_fc, mlp.c_proj 需要转置
+        转置后存储方式和 nn.Linear 一致，计算结果相同
+        """
+        model = cls(GPTConfig())
+        new_sd = {}
+        for name, tensor in hf_state_dict.items():
+            if name.endswith(HF_TRANSPOSED):
+                tensor = tensor.T
+            new_sd[name] = tensor
+        model.load_state_dict(new_sd, strict=True)
+        return model
