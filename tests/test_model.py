@@ -1,3 +1,5 @@
+import math
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -157,3 +159,32 @@ def test_gpt_rejects_too_long_sequence():
     x = torch.randint(0, config.vocab_size, (2, config.block_size + 1))
     with pytest.raises(ValueError):
         model(x)
+
+
+def test_gpt_initial_loss_near_ln_vocab():
+    torch.manual_seed(0)
+    config = GPTConfig()
+    model = GPT(config)
+    idx = torch.randint(0, config.vocab_size, (2, 64))
+    targets = torch.randint(0, config.vocab_size, (2, 64))
+    with torch.no_grad():
+        _, loss = model(idx, targets)
+
+    assert abs(loss.item() - math.log(config.vocab_size)) < 0.3
+
+
+def test_gpt_init_scales_residual_projections():
+    torch.manual_seed(0)
+    config = GPTConfig(vocab_size=50, block_size=8, n_layer=2, n_head=2, n_embd=64)
+    model = GPT(config)
+
+    for block in model.transformer.h:
+        for proj in (block.attn.c_proj, block.mlp.c_proj):
+            assert torch.std(proj.weight).item() == pytest.approx(
+                0.02 / (2 * config.n_layer) ** 0.5, rel=0.1
+            )
+        assert torch.std(block.mlp.c_fc.weight).item() == pytest.approx(0.02, rel=0.1)
+
+    for name, p in model.named_parameters():
+        if name.endswith(".bias"):
+            assert torch.all(p == 0), name

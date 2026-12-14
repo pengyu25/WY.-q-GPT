@@ -151,6 +151,7 @@ class GPT(nn.Module):
         )
         self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
         self.lm_head.weight = self.transformer.wte.weight  # 与wte共享权重
+        self._init_weights()
 
     def forward(
         self, idx: torch.Tensor, targets: torch.Tensor | None = None
@@ -172,3 +173,21 @@ class GPT(nn.Module):
                 logits.reshape(-1, self.config.vocab_size), targets.reshape(-1)
             )
         return logits, loss
+
+    def _init_weights(self) -> None:
+        """Linear 和 Embedding 用 std 0.02，c_proj 再乘 1/√(2L)，bias 置零，LayerNorm 保持默认。"""
+        for name, module in self.named_modules():
+            if isinstance(module, nn.Linear):
+                std = 0.02
+                if name.endswith("c_proj"):
+                    # pre-norm 的残差流 x_L = x_0 + f_1 + ... + f_2L，每层有注意力和 MLP
+                    # 两个分支，共 2L 项。设各分支输出独立、方差都为 σ²，则分支部分的总
+                    # 方差为 2L·σ²，会随层数增长。分支输出由 c_proj 产生（bias 为 0），
+                    # 权重乘以 a 时输出方差变为 a²·σ²，总方差为 a²·2L·σ²。
+                    # 取 a = 1/√(2L)，总方差保持为 σ²，与层数无关。
+                    std *= (2 * self.config.n_layer) ** -0.5
+                nn.init.normal_(module.weight, mean=0.0, std=std)
+                if module.bias is not None:
+                    nn.init.zeros_(module.bias)
+            elif isinstance(module, nn.Embedding):
+                nn.init.normal_(module.weight, mean=0.0, std=0.02)
