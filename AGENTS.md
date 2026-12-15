@@ -94,7 +94,7 @@
 
 ## 当前进度
 
-- **当前阶段**：阶段 3。
+- **当前阶段**：阶段 4。
 - **已完成**：阶段 0 已验收并打 `stage-0` 标签（`a4d8527`）。环境为 torch 2.15.0+cu134、numpy 2.5.5、pytest 9.2.0；`tests/test_device.py` 验证 CPU 与 GPU 一致；`scripts/benchmark_matmul.py` 测得 float32 矩阵乘法约 9 TFLOPS，作为阶段 4 bf16 的对照基准。
 - **阶段 1 专题一（张量布局）已验收**：`tests/test_tensor_layout.py` 共 5 个测试，覆盖共享内存、view 的拆分与合并条件、expand 零步长、view 修改可见，以及用步长公式手动取值。项目已引入 ruff（`ruff format`、`ruff check`），提交前运行。
 - **阶段 1 专题二（标量自动求导引擎）已验收**：`src/gpt/fundamentals/scalar_autograd.py` 约 110 行，支持加、乘、幂、tanh、取负、减、除，可与普通数字混合运算（含 4 个反射方法），`backward()` 基于 DFS 拓扑排序。`tests/test_scalar_autograd.py` 共 11 个测试用例（含 parametrize），全部与 torch 对照叶子节点梯度。已验证：改用正序调用、删掉 tanh 的 `_backward` 时，相应测试都会失败。
@@ -118,7 +118,9 @@
 - **采样函数已完成**：模块级纯函数 `sample_next_token(logits, temperature, top_k, generator)`，输入 (B, V)、输出 (B, 1)；temperature 为 0 时取 argmax（贪心），为负时抛出 `ValueError`；top-k 用 `torch.topk` 取第 k 大值为阈值（`values[:, -1:]` 保持 (B, 1)），低于阈值的 logits 置 −inf；`torch.multinomial` 抽样并可传入独立的 `torch.Generator`。新增 3 个快速测试，使用专门设计的 `SAMPLE_LOGITS`（两行 argmax 位于 2、1，前两名为 {2, 4}、{1, 3}）：贪心等于 argmax、top-2 抽 1000 次的集合恰好等于前两名、T=0.7 抽 10 万次的频率与 softmax(z/T) 相差小于 0.01（实测最大差 0.0013）。已验证：argmax 改为 dim=0、去掉温度、阈值改为第 1 大值时各有一个测试失败。共 51 个测试（50 个快速）。
 - **生成函数已完成**：`GPT.generate(idx, max_new_tokens, temperature, top_k, generator)` 带 `@torch.no_grad()`，每步用 `idx[:, -block_size:]` 截断上下文（切片越界自动截到开头，无需 if），取最后位置 logits 调用 `sample_next_token`，`torch.cat` 拼接；不提前停止，由调用方负责 `.eval()`。快速测试 3 个（形状与前缀、超过 block_size、负数 temperature 直接测 `sample_next_token`），辅助函数 `make_small_model()`；慢速测试用 `GPT2TokenizerFast` fixture 编码 "Hello, I am a language model,"，贪心生成 20 个 token 与 HF `generate(do_sample=False, pad_token_id=eos)` 逐 token 相同（续写陷入重复，演示贪心退化）。已验证：截断少冒号时两个快速测试失败，改用第一个位置的 logits 时 HF 对照失败。共 55 个测试（53 个快速）。
 - **阶段 3 已验收**：logits 与 HF 在 atol=1e-4、rtol=1e-5 内一致；贪心生成与 HF 逐 token 相同；采样分布用频率测试验证。
-- **下一项**：打 `stage-3` 标签，进入阶段 4：先加入 tiktoken 并对照 HF tokenizer，再准备小数据集、写 DataLoader，做单 batch 过拟合。
+- **阶段 3 已打标签** `stage-3`（`887584a`，附注标签）；`stage-2` 也已改为附注标签。
+- **阶段 4 ① tiktoken 编码已完成**：`tiktoken` 0.14.0 为正式依赖，`TIKTOKEN_CACHE_DIR` 设为 `D:\Cache\tiktoken`。`src/gpt/data.py` 的 `tokenize_document(text)` 返回一维 `uint16` 数组，约定 `<|endoftext|>`（50256）放在每篇文档**开头**，正文用 `encode_ordinary` 编码。`tests/test_data.py` 3 个快速测试（往返、结束符位置与个数、dtype 与维数），`tests/test_pretrained.py` 用 5 段文本与 HF tokenizer 逐 id 对照。已验证：识别正文中的结束符、结束符移到末尾、改用 int64 时相应测试失败；换成 `p50k_base`（空白处理不同）时只有含缩进和连续空格的那段文本能发现。共 63 个测试（56 个快速）。
+- **下一项**：阶段 4 ② 准备小数据集（编码、划分训练集和验证集、存成文件），实现按 (B, T) 产出 x 和 y 的 DataLoader。
 
 ## 进度记录
 
@@ -165,3 +167,4 @@
 | 2026-12-13 | 讲解 HF（Hub 与 transformers 库）及其在本项目中作为参考答案的角色、REPL 的使用与 `...` 续行。用户观察 state_dict：判断一一对应但只检查了单向的前 16 个键；转置的权重漏掉了方阵 `attn.c_proj`；不清楚转置原因，讲解 Conv1D 的 (in, out) 存储。`from_hf_state_dict` 初版把 `c_attn` 拼成 `c_atten`、转置结果只赋给循环变量而未保存；修正后 logits 与 HF 最大差 6e-5、argmax 全同。讲解浮点加法不满足结合律、allclose 的判断条件、rtol 与 atol 的分工（用户误把最大绝对误差当相对容差）、`.eval()` 与 dropout、pytest fixture 与 `importorskip`、slow 标记。测试初版把 `(logits, loss)` 解包反了导致 `None mismatch`，`assert_close` 参数顺序颠倒。助手修正导入排序、文档字符串并为常量补注释，48 个测试与 ruff 通过，已提交。 | 生成函数与贪心对照。 |
 | 2026-12-13 | 用户回答采样问题：T→0 趋于贪心、T→∞ 趋于均匀（补充概率比 exp((z_i−z_j)/T) 的推导）；截断设 −inf 使概率为 0（GPT-2 的 logits 全为负，设 0 反而最大）；贪心可对照是因为 argmax 是 logits 的确定函数（补充前两名差距小于浮点误差时可能分叉，采样消耗随机数无法逐 token 对照）。讲解 `torch.multinomial` 的输入输出与 `torch.Generator`、top-k 阈值写法与 `-1:` 保持维度。`sample_next_token` 初版未处理 `top_k=None` 与贪心分支（T=0 时 nan）；修正后补负数检查。测试设计：手写 logits 避免巧合，top-k 须断言集合相等而非子集（只保留第一名的错误实现也满足子集）。测试初版下标从 1 开始、只抽 10 次、贪心断言对多元素张量用 assert；频率测试 `bincount` 收到二维输入、未除以样本数、softmax 缺 dim、`assert_close` 只给 atol。修正后 50 个快速测试与 ruff 通过，三项故意改错各被一个测试发现。助手只提交采样函数与测试，`generate` 占位留在工作区。 | 实现 `GPT.generate` 与 HF 贪心对照。 |
 | 2026-12-14 | 讲解 `max_new_tokens` 是循环次数（HF 中为上限，遇结束符提前停止）。`generate` 初版 `torch.cat` 未用元组、截断写成 `idx[:, -block_size]` 少了冒号（单个下标去掉维度，与 `values[:, -1:]` 同理），讲解切片越界自动截断可省去 if、`int \| None` 注解。用户与 HF 贪心对照一致，GPT-2 续写陷入重复，讲解贪心退化与采样的作用。讲解快速测试用小配置与随机 id、慢速测试用 fixture 中的预训练模型与 tokenizer、`[ids]` 增加批次维、断言附带解码文本；`do_sample` 与 `pad_token_id` 的含义。测试中形状断言缺失、负数 temperature 测试绕经 generate、辅助函数返回值不便复用、失败信息只写了一半、写死 50256；修正后助手补全 generator 注解、删去多余的 eval、调整注释位置。55 个测试与 ruff 通过，两项故意改错按预期失败，已提交。阶段 3 验收。 | 打 `stage-3` 标签，进入阶段 4。 |
+| 2026-12-14 | 用户打 `stage-3` 标签，进入阶段 4。讲解 tiktoken 在数据流程中的位置。用户预测：带空格的词 id 不同（对）；不清楚汉字的编码，讲解"你好"为 6 个 UTF-8 字节、合并后 4 个 token；把 `encode_ordinary` 与 `allowed_special` 的结果说反；空间节省误乘词表大小，讲解词表大小（token 种类数，决定 dtype）与数据 token 总数（决定文件大小）的区别。按用户要求逐步带写 `tokenize_document`，介绍 `np.ndarray` 与 `np.array`、tiktoken 的方法。用户问结束符为何放开头，讲解拼接后它是分隔符，开头与结尾几乎等价，统一约定即可。用户写完 3 个快速测试与 HF 对照测试；助手补一段含缩进与连续空格的文本并修正格式，63 个测试与 ruff 通过，已提交。 | 小数据集与 DataLoader。 |

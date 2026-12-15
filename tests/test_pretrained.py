@@ -1,6 +1,7 @@
 import pytest
 import torch
 
+from gpt.data import tokenize_document
 from gpt.model import GPT
 
 HF_MODEL_NAME = "openai-community/gpt2"
@@ -53,3 +54,19 @@ def test_greedy_generation_matches_hf(models, tokenizer):
     assert torch.equal(ours_out, hf_out), (
         f"\n我的模型: {tokenizer.decode(ours_out[0])!r}\nHF: {tokenizer.decode(hf_out[0])!r}"
     )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Hello, I am a language model,",
+        "你好世界",
+        "Hello, 你好！\nsecond line 🚀",
+        "春风若有怜花意！",
+        # 缩进、空行、制表符与连续空格
+        "def f(x):\n    return x**2\n\n\tdone   here  ",
+    ],
+)
+def test_tokenize_document_matches_hf(tokenizer, text):
+    assert tokenize_document(text)[1:].tolist() == tokenizer.encode(text)
