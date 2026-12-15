@@ -35,6 +35,7 @@ class TokenLoader:
         T = self.seq_len
         batch_len = B * T + 1
         buf = self.tokens[self.position : self.position + batch_len]
+        # nn.Embedding 能传入 int32 或 int64，F.cross_entropy 只能传入 int64
         buf_tensor = torch.from_numpy(buf.astype(np.int64))
         # 步长为 1 的一维切片仍然连续，可以用 view
         x = buf_tensor[:-1].view(B, T)
