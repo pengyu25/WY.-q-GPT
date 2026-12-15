@@ -120,7 +120,8 @@
 - **阶段 3 已验收**：logits 与 HF 在 atol=1e-4、rtol=1e-5 内一致；贪心生成与 HF 逐 token 相同；采样分布用频率测试验证。
 - **阶段 3 已打标签** `stage-3`（`887584a`，附注标签）；`stage-2` 也已改为附注标签。
 - **阶段 4 ① tiktoken 编码已完成**：`tiktoken` 0.14.0 为正式依赖，`TIKTOKEN_CACHE_DIR` 设为 `D:\Cache\tiktoken`。`src/gpt/data.py` 的 `tokenize_document(text)` 返回一维 `uint16` 数组，约定 `<|endoftext|>`（50256）放在每篇文档**开头**，正文用 `encode_ordinary` 编码。`tests/test_data.py` 3 个快速测试（往返、结束符位置与个数、dtype 与维数），`tests/test_pretrained.py` 用 5 段文本与 HF tokenizer 逐 id 对照。已验证：识别正文中的结束符、结束符移到末尾、改用 int64 时相应测试失败；换成 `p50k_base`（空白处理不同）时只有含缩进和连续空格的那段文本能发现。共 63 个测试（56 个快速）。
-- **下一项**：阶段 4 ② 准备小数据集（编码、划分训练集和验证集、存成文件），实现按 (B, T) 产出 x 和 y 的 DataLoader。
+- **阶段 4 ② 数据准备脚本已完成**：`scripts/prepare_shakespeare.py` 下载 TinyShakespeare，整份编码为一篇文档，按位置切分后存成 `data/shakespeare/train.npy`（304,223 个 token）和 `val.npy`（33,803 个），均为一维 uint16；`--output-dir` 与 `--val-fraction` 可配置。已核对两份文件首尾相接等于完整编码结果，没有遗漏或重叠。
+- **下一项**：在 `src/gpt/data.py` 实现顺序读取的 `TokenLoader`，每次读取 B×T + 1 个 token、前进 B×T 个，产出 int64 的 x 和 y，到末尾时回到开头；写测试后做单 batch 过拟合。
 
 ## 进度记录
 
@@ -168,3 +169,4 @@
 | 2026-12-13 | 用户回答采样问题：T→0 趋于贪心、T→∞ 趋于均匀（补充概率比 exp((z_i−z_j)/T) 的推导）；截断设 −inf 使概率为 0（GPT-2 的 logits 全为负，设 0 反而最大）；贪心可对照是因为 argmax 是 logits 的确定函数（补充前两名差距小于浮点误差时可能分叉，采样消耗随机数无法逐 token 对照）。讲解 `torch.multinomial` 的输入输出与 `torch.Generator`、top-k 阈值写法与 `-1:` 保持维度。`sample_next_token` 初版未处理 `top_k=None` 与贪心分支（T=0 时 nan）；修正后补负数检查。测试设计：手写 logits 避免巧合，top-k 须断言集合相等而非子集（只保留第一名的错误实现也满足子集）。测试初版下标从 1 开始、只抽 10 次、贪心断言对多元素张量用 assert；频率测试 `bincount` 收到二维输入、未除以样本数、softmax 缺 dim、`assert_close` 只给 atol。修正后 50 个快速测试与 ruff 通过，三项故意改错各被一个测试发现。助手只提交采样函数与测试，`generate` 占位留在工作区。 | 实现 `GPT.generate` 与 HF 贪心对照。 |
 | 2026-12-14 | 讲解 `max_new_tokens` 是循环次数（HF 中为上限，遇结束符提前停止）。`generate` 初版 `torch.cat` 未用元组、截断写成 `idx[:, -block_size]` 少了冒号（单个下标去掉维度，与 `values[:, -1:]` 同理），讲解切片越界自动截断可省去 if、`int \| None` 注解。用户与 HF 贪心对照一致，GPT-2 续写陷入重复，讲解贪心退化与采样的作用。讲解快速测试用小配置与随机 id、慢速测试用 fixture 中的预训练模型与 tokenizer、`[ids]` 增加批次维、断言附带解码文本；`do_sample` 与 `pad_token_id` 的含义。测试中形状断言缺失、负数 temperature 测试绕经 generate、辅助函数返回值不便复用、失败信息只写了一半、写死 50256；修正后助手补全 generator 注解、删去多余的 eval、调整注释位置。55 个测试与 ruff 通过，两项故意改错按预期失败，已提交。阶段 3 验收。 | 打 `stage-3` 标签，进入阶段 4。 |
 | 2026-12-14 | 用户打 `stage-3` 标签，进入阶段 4。讲解 tiktoken 在数据流程中的位置。用户预测：带空格的词 id 不同（对）；不清楚汉字的编码，讲解"你好"为 6 个 UTF-8 字节、合并后 4 个 token；把 `encode_ordinary` 与 `allowed_special` 的结果说反；空间节省误乘词表大小，讲解词表大小（token 种类数，决定 dtype）与数据 token 总数（决定文件大小）的区别。按用户要求逐步带写 `tokenize_document`，介绍 `np.ndarray` 与 `np.array`、tiktoken 的方法。用户问结束符为何放开头，讲解拼接后它是分隔符，开头与结尾几乎等价，统一约定即可。用户写完 3 个快速测试与 HF 对照测试；助手补一段含缩进与连续空格的文本并修正格式，63 个测试与 ruff 通过，已提交。 | 小数据集与 DataLoader。 |
+| 2026-12-14 | 讲解 x 是输入、y 是每个位置的下一个 token。用户手算 2×3 的 batch 正确、下一个 batch 的起点正确、不能打乱 token 的理由正确；所需 token 数答成 2BT，纠正为 BT + 1（x 与 y 只错开一位）。讲解 `urlopen` 只读入内存、下载单独成函数、argparse 属性名规则、B 和 T 属于 DataLoader 而非数据文件。脚本初版两段长度各自取整漏掉 1 个 token（且比例为 0 时 `tokens[-0:]` 取到全部），改为共用分界点；随后把完整的 `tokens` 存进 `train.npy`、未存 `val.npy`，讲解数据泄漏与保存后读回核对。修正后核对通过，已提交。 | 实现 `TokenLoader`。 |
