@@ -1,6 +1,9 @@
+import numpy as np
+import pytest
 import torch
 
 from gpt.model import GPT, GPTConfig
+from gpt.train import evaluate
 
 
 def test_gradient_accumulation_matches_large_batch():
@@ -24,3 +27,22 @@ def test_gradient_accumulation_matches_large_batch():
 
     for p, g in zip(model.parameters(), large):
         torch.testing.assert_close(p.grad, g)
+
+
+def test_evaluate_averages_all_batches():
+    torch.manual_seed(0)
+    config = GPTConfig(vocab_size=50, block_size=8, n_layer=1, n_head=2, n_embd=8)
+    model = GPT(config).double()
+    # 48 是 B×T = 16 的整数倍，但 y 要多用 1 个，所以只能取 2 个 batch，不是 3 个
+    stream = torch.randint(0, config.vocab_size, (48,))
+    x = stream[:32].view(4, 8)
+    y = stream[1:33].view(4, 8)
+    with torch.no_grad():
+        _, loss = model(x, y)
+    expected = loss.item()
+
+    tokens = stream.numpy().astype(np.uint16)
+    actual = evaluate(model, tokens, batch_size=2, seq_len=8, device="cpu")
+
+    assert actual == pytest.approx(expected)
+    assert model.training
