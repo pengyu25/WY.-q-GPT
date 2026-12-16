@@ -1,5 +1,7 @@
+import pytest
+
 from gpt.model import GPT, GPTConfig, count_parameters
-from gpt.optim import build_optimizer
+from gpt.optim import build_optimizer, learning_rate_at
 
 
 def test_build_optimizer_splits_decay_groups():
@@ -20,3 +22,22 @@ def test_build_optimizer_splits_decay_groups():
     n_no_decay = sum(p.numel() for p in no_decay["params"])
 
     assert n_decay + n_no_decay == count_parameters(config)
+
+
+@pytest.mark.parametrize(
+    ("step", "expected"),
+    [
+        (0, 3e-5),  # 预热第一步，不为 0
+        (4, 1.5e-4),  # 预热过半
+        (9, 3e-4),  # 预热结束
+        (10, 3e-4),  # 衰减开始，r = 0
+        (20, 2.6046e-4),  # r = 0.25，能区分余弦与直线
+        (30, 1.65e-4),  # r = 0.5
+        (50, 3e-5),  # 衰减结束
+        (60, 3e-5),  # 超过 max_steps 后保持 min_lr
+    ],
+)
+def test_learning_rate_at(step, expected):
+    lr = learning_rate_at(step, max_lr=3e-4, min_lr=3e-5, warmup_steps=10, max_steps=50)
+
+    assert lr == pytest.approx(expected, rel=1e-4)
