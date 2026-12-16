@@ -25,3 +25,14 @@ def adamw_step(
     v_hat = v / (1 - beta2**step)  # 偏差修正: v̂ = v/(1−β₂ᵗ)
     # alpha 只接受单个数，不能传张量
     param.sub_(m_hat / (v_hat.sqrt() + eps), alpha=lr)  # 更新: p = p − lr·m̂/(√v̂ + ε)
+
+
+@torch.no_grad()
+def clip_grad_norm(grads: list[torch.Tensor], max_norm: float) -> torch.Tensor:
+    """把所有梯度的全局范数限制在 max_norm 以内，原地修改，返回裁剪前的全局范数"""
+    total = sum((g**2).sum() for g in grads).sqrt()
+    if total.item() > max_norm:
+        coef = max_norm / (total.item() + 1e-6)
+        for g in grads:
+            g.mul_(coef)
+    return total

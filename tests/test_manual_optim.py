@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from gpt.fundamentals.manual_optim import adamw_step
+from gpt.fundamentals.manual_optim import adamw_step, clip_grad_norm
 
 
 @pytest.mark.parametrize("weight_decay", [0.0, 1.0])
@@ -23,3 +23,21 @@ def test_adamw_step_matches_torch(weight_decay):
         optimizer.step()
         # .detach()：取出 reference 的数值，不带梯度信息，方便比较
         torch.testing.assert_close(ours, reference.detach())
+
+
+@pytest.mark.parametrize("max_norm", [0.5, 1000.0])  # 需要裁剪、不需要裁剪
+def test_clip_grad_norm_matches_torch(max_norm):
+    torch.manual_seed(0)
+    params = [
+        torch.nn.Parameter(torch.zeros(shape)) for shape in [(3, 4), (5,), (2, 2, 2)]
+    ]
+    grads = [torch.randn_like(p) for p in params]
+    for p, g in zip(params, grads):
+        p.grad = g.clone()  # 手动把梯度传入p中
+
+    ours = clip_grad_norm(grads, max_norm)
+    reference = torch.nn.utils.clip_grad_norm_(params, max_norm)
+
+    torch.testing.assert_close(ours, reference)
+    for p, g in zip(params, grads):
+        torch.testing.assert_close(g, p.grad)
