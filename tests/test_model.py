@@ -268,3 +268,20 @@ def test_generate_beyond_block_size():
 def test_sample_rejects_negative_temperature():
     with pytest.raises(ValueError):
         sample_next_token(SAMPLE_LOGITS, temperature=-1)
+
+
+def test_gpt_overfits_single_batch():
+    torch.manual_seed(0)
+    config = GPTConfig(vocab_size=50, block_size=8, n_layer=2, n_head=2, n_embd=32)
+    model = GPT(config)
+    tokens = torch.randint(0, config.vocab_size, (4, 9))
+    x, y = tokens[:, :-1], tokens[:, 1:]
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-2)
+
+    for _ in range(100):
+        optimizer.zero_grad()
+        _, loss = model(x, y)
+        loss.backward()
+        optimizer.step()
+
+    assert loss.item() < 0.05

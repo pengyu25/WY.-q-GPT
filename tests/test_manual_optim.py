@@ -21,4 +21,5 @@ def test_adamw_step_matches_torch(weight_decay):
         adamw_step(ours, grad, m, v, step, **hparams)
         reference.grad = grad
         optimizer.step()
+        # .detach()：取出 reference 的数值，不带梯度信息，方便比较
         torch.testing.assert_close(ours, reference.detach())
