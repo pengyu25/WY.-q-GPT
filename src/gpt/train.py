@@ -1,8 +1,11 @@
+from dataclasses import dataclass
+
 import numpy as np
 import torch
 from torch import nn
 
 from gpt.data import TokenLoader
+from gpt.optim import build_optimizer, learning_rate_at
 
 
 @torch.no_grad()
@@ -23,3 +26,67 @@ def evaluate(
     # 评估完要接着训练
     model.train()
     return total / n_batches
+
+
+@dataclass
+class TrainConfig:
+    """训练超参数；默认值用于莎士比亚数据"""
+
+    batch_size: int = 16
+    seq_len: int = 256
+    accum_steps: int = 1  # 每次更新累积几个 batch
+    max_steps: int = 500
+    warmup_steps: int = 50
+    max_lr: float = 1e-3
+    min_lr: float = 1e-4
+    weight_decay: float = 0.1
+    max_grad_norm: float = 1.0
+    eval_interval: int = 50  # 每隔几步评估一次
+
+
+def train(
+    model: nn.Module,
+    train_tokens: np.ndarray,
+    val_tokens: np.ndarray,
+    config: TrainConfig,
+    device: str,
+) -> list[dict[str, float]]:
+    """训练 max_steps 步，返回每一步的日志"""
+    optimizer = build_optimizer(model, config.max_lr, config.weight_decay)
+    loader = TokenLoader(train_tokens, config.batch_size, config.seq_len)
+    history = []
+    for step in range(config.max_steps):
+        lr = learning_rate_at(
+            step, config.max_lr, config.min_lr, config.warmup_steps, config.max_steps
+        )
+        for group in optimizer.param_groups:
+            group["lr"] = lr  # 将学习率写入优化器中
+
+        optimizer.zero_grad()
+        train_loss = 0.0
+        for _ in range(config.accum_steps):
+            x, y = loader.next_batch()
+            x, y = x.to(device), y.to(device)
+            _, loss = model(x, y)
+            loss = loss / config.accum_steps
+            loss.backward()  # 真正梯度累加的步骤
+            train_loss += loss.item()
+
+        # 裁剪梯度，并拿到裁剪前的范数用于记录，返回的是裁剪之前的全局范数
+        grad_norm = torch.nn.utils.clip_grad_norm_(
+            model.parameters(), config.max_grad_norm
+        )
+        optimizer.step()
+
+        record = {
+            "step": step,
+            "lr": lr,
+            "train_loss": train_loss,
+            "grad_norm": grad_norm.item(),
+        }
+        if (step + 1) % config.eval_interval == 0 or step == config.max_steps - 1:
+            record["val_loss"] = evaluate(
+                model, val_tokens, config.batch_size, config.seq_len, device
+            )
+        history.append(record)
+    return history
