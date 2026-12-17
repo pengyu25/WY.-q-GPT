@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import numpy as np
@@ -50,11 +51,10 @@ def train(
     val_tokens: np.ndarray,
     config: TrainConfig,
     device: str,
-) -> list[dict[str, float]]:
-    """训练 max_steps 步，返回每一步的日志"""
+) -> Iterator[dict[str, float]]:
+    """训练 max_steps 步，每训练一步，交出这一步的日志"""
     optimizer = build_optimizer(model, config.max_lr, config.weight_decay)
     loader = TokenLoader(train_tokens, config.batch_size, config.seq_len)
-    history = []
     for step in range(config.max_steps):
         lr = learning_rate_at(
             step, config.max_lr, config.min_lr, config.warmup_steps, config.max_steps
@@ -88,5 +88,4 @@ def train(
             record["val_loss"] = evaluate(
                 model, val_tokens, config.batch_size, config.seq_len, device
             )
-        history.append(record)
-    return history
+        yield record

@@ -75,7 +75,7 @@ def test_train_reduces_loss_and_logs_each_step():
     model, tokens = make_model_and_tokens()
     train_tokens = tokens[65:]
     val_tokens = tokens[:65]
-    log = train(model, train_tokens, val_tokens, train_config, "cpu")
+    log = list(train(model, train_tokens, val_tokens, train_config, "cpu"))
 
     assert len(log) == train_config.max_steps
     assert log[-1]["train_loss"] < 0.6 * log[0]["train_loss"]
@@ -102,9 +102,10 @@ def test_train_applies_lr_and_clipping():
         max_grad_norm=0.1,
     )
     model, tokens = make_model_and_tokens()
+    # 优化器是原地修改，所以必须使用.clone()
     before = [p.detach().clone() for p in model.parameters()]
 
-    train(model, tokens, tokens, config, "cpu")
+    list(train(model, tokens, tokens, config, "cpu"))
 
     for p, q in zip(model.parameters(), before):
         change = (p - q).abs().max().item()
@@ -132,7 +133,7 @@ def test_train_accumulates_and_clears_gradients():
     config = TrainConfig(
         batch_size=2, seq_len=8, accum_steps=2, max_steps=3, max_lr=0.0, min_lr=0.0
     )
-    log = train(model, tokens, tokens, config, "cpu")
+    log = list(train(model, tokens, tokens, config, "cpu"))
 
     for record in log:
         assert record["grad_norm"] == pytest.approx(expected, rel=1e-4)
