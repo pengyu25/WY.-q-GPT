@@ -1,3 +1,4 @@
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -56,6 +57,7 @@ def train(
     optimizer = build_optimizer(model, config.max_lr, config.weight_decay)
     loader = TokenLoader(train_tokens, config.batch_size, config.seq_len)
     for step in range(config.max_steps):
+        start = time.perf_counter()  # 每步开头计时
         lr = learning_rate_at(
             step, config.max_lr, config.min_lr, config.warmup_steps, config.max_steps
         )
@@ -78,11 +80,18 @@ def train(
         )
         optimizer.step()
 
+        # grad_norm.item() 要把数值取回 CPU，必须等 GPU 把前面提交的任务都做完，包括 optimizer.step()
+        # 这里不需要 synchronize()
+        grad_norm = grad_norm.item()
+        elapsed = time.perf_counter() - start
+        n_tokens = config.batch_size * config.seq_len * config.accum_steps
+
         record = {
             "step": step,
             "lr": lr,
             "train_loss": train_loss,
-            "grad_norm": grad_norm.item(),
+            "grad_norm": grad_norm,
+            "tokens_per_sec": n_tokens / elapsed,
         }
         if (step + 1) % config.eval_interval == 0 or step == config.max_steps - 1:
             record["val_loss"] = evaluate(
