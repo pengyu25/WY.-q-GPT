@@ -7,7 +7,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from gpt.data import TokenLoader
 from gpt.model import GPT, GPTConfig
+from gpt.optim import build_optimizer
 from gpt.train import TrainConfig, train
 
 
@@ -43,14 +45,17 @@ def main() -> None:
         # 评估集只放一个 batch 的量，让最后一步的评估很快结束
         val_tokens = tokens[: batch_size * args.seq_len + 1]
 
+        optimizer = build_optimizer(model, config.max_lr, config.weight_decay)
+        loader = TokenLoader(tokens, batch_size, args.seq_len)
+
         records = []
         too_slow = False
-        for record in train(model, tokens, val_tokens, config, device):
+        for record in train(model, optimizer, loader, val_tokens, config, device):
             records.append(record)
             n_tokens = batch_size * args.seq_len
             if n_tokens / record["tokens_per_sec"] > args.max_step_seconds:
                 too_slow = True
-                break  # 跳出循环后生成器被丢弃，train 里的优化器随之释放
+                break
         peak_gib = torch.cuda.max_memory_allocated() / 2**30
 
         if too_slow:
@@ -69,8 +74,8 @@ def main() -> None:
                 flush=True,
             )
 
-        # 删除对模型和日志的引用，再把 PyTorch 缓存的空闲显存还给驱动
-        del model, records
+        # 删除对模型、优化器（含 m 和 v）和日志的引用，再把 PyTorch 缓存的空闲显存还给驱动
+        del model, optimizer, loader, records
         torch.cuda.empty_cache()
 
 

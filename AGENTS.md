@@ -144,7 +144,8 @@
 - **MFU 已写入日志**：`TrainConfig.peak_flops`（默认 32e12，即本机实测 bf16 峰值），`train` 在循环前算一次 `flops_per_token`，每步停表后记录 `mfu`。6 层模型、T=256、bf16 实测约 5.5 万 tokens/s、MFU 约 32%（小模型与短序列时非矩阵乘法部分占比更大）。
 - **124M micro batch 已选定**：`scripts/benchmark_batch.py` 一次测多个 B（bf16、T=1024、每组 15 步取后 10 步中位数，某步超过 2 秒即判为超出显存）。结果：B=1 1.15 万 tokens/s、2.59 GiB；B=2 1.54 万、3.43 GiB；**B=4 1.73 万、MFU 46%、5.23 GiB**；B=6 因 7.02 GiB 超过空闲的 6.88 GiB（显卡共 7.93 GiB，系统占约 1 GiB）被挪到内存，反而降到 1.23 万；B=8 超出显存。选定 **B=4、accum_steps=128**，每次更新 2¹⁹ = 524,288 个 token，约 30 秒；10 亿 token 约 16 小时。每行激活约 0.84 GiB，其中 fp32 logits 约 0.19 GiB。
 - **日志新增 `elapsed_sec`**：从训练开始到该步结束的总时长（含评估），与只计训练部分的 `tokens_per_sec` 互补。
-- **下一项**：⑥ checkpoint 与中断续训（模型、优化器状态、步数、`TokenLoader.position`），验收为中断续训后损失曲线与连续训练重合。
+- **`train` 改为由调用方持有优化器与 loader**：签名为 `train(model, optimizer, loader, val_tokens, config, device, start_step=0)`，循环 `range(start_step, max_steps)`，loader 形状与配置不一致时抛出 `ValueError`。lr 由 `learning_rate_at(step)` 计算，无需保存。测试新增辅助函数 `run_train`；两个脚本在 `model.to(device)` 之后创建优化器与 loader。改动前后 60 步 bf16 训练逐位相同。
+- **下一项**：⑥ `save_checkpoint` 与 `load_checkpoint`（模型、优化器、loader 位置、已完成步数、两份配置），续训测试要求中断续训与连续训练的日志完全相同。
 
 ## 进度记录
 
@@ -209,3 +210,4 @@
 | 2026-12-17 | `torch.compile` 因缺少 Triton 不可用，安装第三方包的尝试被拦截，按计划记录并跳过；讲解它只影响速度。用户询问阶段 5 的耗时与是否换到 5080，给出粗略估算、两台电脑结果不逐位相同但结论一致、可用 Remote-SSH 远程操作。推导 FLOPs：用户得出 Linear 为 6·C_in·C_out（bias 只多 C_out 次加法）、N = 12LC² + VC；注意力项起初把点积长度当成 T、得到整个序列的 CT²，纠正为每个 token 12LTC；占比与 MFU 的单位算错，纠正为 13% 与 41%。`flops_per_token` 公式正确，函数名写成 `float_per_token`，测试中又一次把类 `GPTConfig` 当实例传入，助手改正。89 个测试与 ruff 通过，已提交。 | MFU 写入日志、micro batch 与显存。 |
 | 2026-12-17 | 用户问 MFU 在哪一步计算，讲解它依赖停表后的 tokens/s，而每 token 的计算量可在循环前算一次。实现正确；助手把与函数名几乎相同的变量 `flops_per_tokens` 改为 `token_flops`、`token_per_sec` 改为复数，并补上 `0 < mfu < 1` 的断言。89 个测试与 ruff 通过，已提交。 | micro batch 与激活显存。 |
 | 2026-12-18 | 用户估算每行激活约 0.835 GiB、不留余量时 B 最大 7、凑 2¹⁹ 需 accum 128，全部正确；讲解留余量的原因（实测空闲仅 6.88 GiB）与 B 取 2 的幂才能整除 2¹⁹。讲解基准脚本一次跑完的注意事项、`del` 与 `empty_cache` 的分工、优化器随生成器释放。用户的基准脚本有参数名、括号位置、未传 B 与 T、读取不存在的键等问题，按用户要求由助手改好并实测，选定 B=4。用户在日志里加入每步耗时，建议改为含评估的总时长 `elapsed_sec`；助手补上递增断言。89 个测试与 ruff 通过，已提交。 | checkpoint 与续训。 |
+| 2026-12-18 | checkpoint 前置：用户列出需保存模型参数、m、v、步数与 loader 位置，讲解 lr 可由步数算出无需保存、还需保存配置；讲解不保存优化器会使偏差修正重新开始、不保存位置会从数据开头重读。选定做法 B，由脚本持有优化器与 loader，利用生成器在 yield 处暂停来保存。用户修改 `train` 与测试，助手修改基准脚本；89 个测试与 ruff 通过，60 步训练与改动前逐位相同，已提交。 | `save_checkpoint`/`load_checkpoint` 与续训测试。 |

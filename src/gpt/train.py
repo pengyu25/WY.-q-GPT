@@ -8,7 +8,7 @@ from torch import nn
 
 from gpt.data import TokenLoader
 from gpt.model import flops_per_token
-from gpt.optim import build_optimizer, learning_rate_at
+from gpt.optim import learning_rate_at
 
 
 @torch.no_grad()
@@ -52,14 +52,23 @@ class TrainConfig:
 
 def train(
     model: nn.Module,
-    train_tokens: np.ndarray,
+    optimizer: torch.optim.Optimizer,
+    loader: TokenLoader,
     val_tokens: np.ndarray,
     config: TrainConfig,
     device: str,
+    start_step: int = 0,
 ) -> Iterator[dict[str, float]]:
-    """训练 max_steps 步，每训练一步，交出这一步的日志"""
-    optimizer = build_optimizer(model, config.max_lr, config.weight_decay)
-    loader = TokenLoader(train_tokens, config.batch_size, config.seq_len)
+    """从 start_step 训练到 max_steps，每训练一步，交出这一步的日志
+
+    optimizer 和 loader 由调用方创建并持有，每次 yield 暂停时调用方可以保存它们的状态，
+    续训时传入恢复后的 optimizer、loader 和对应的 start_step
+    """
+    if (loader.batch_size, loader.seq_len) != (config.batch_size, config.seq_len):
+        raise ValueError(
+            f"loader 的形状 ({loader.batch_size}, {loader.seq_len}) "
+            f"与配置 ({config.batch_size}, {config.seq_len}) 不一致"
+        )
 
     # torch.autocast 会自动为每种运算选择格式
     autocast = torch.autocast(device, dtype=torch.bfloat16, enabled=config.use_bf16)
@@ -69,7 +78,7 @@ def train(
 
     train_start = time.perf_counter()  # 总时间计时
 
-    for step in range(config.max_steps):
+    for step in range(start_step, config.max_steps):
         start = time.perf_counter()  # 每步开头计时
         lr = learning_rate_at(
             step, config.max_lr, config.min_lr, config.warmup_steps, config.max_steps

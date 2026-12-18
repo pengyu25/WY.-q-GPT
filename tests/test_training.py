@@ -6,7 +6,7 @@ import torch
 
 from gpt.data import TokenLoader
 from gpt.model import GPT, GPTConfig
-from gpt.optim import learning_rate_at
+from gpt.optim import build_optimizer, learning_rate_at
 from gpt.train import TrainConfig, evaluate, train
 
 
@@ -64,6 +64,13 @@ def make_model_and_tokens():
     return model, tokens
 
 
+def run_train(model, train_tokens, val_tokens, config: TrainConfig):
+    """创建优化器和 loader，从头训练，返回全部日志"""
+    optimizer = build_optimizer(model, config.max_lr, config.weight_decay)
+    loader = TokenLoader(train_tokens, config.batch_size, config.seq_len)
+    return list(train(model, optimizer, loader, val_tokens, config, "cpu"))
+
+
 def test_train_reduces_loss_and_logs_each_step():
     train_config = TrainConfig(
         batch_size=2,
@@ -77,7 +84,7 @@ def test_train_reduces_loss_and_logs_each_step():
     model, tokens = make_model_and_tokens()
     train_tokens = tokens[65:]
     val_tokens = tokens[:65]
-    log = list(train(model, train_tokens, val_tokens, train_config, "cpu"))
+    log = run_train(model, train_tokens, val_tokens, train_config)
 
     assert len(log) == train_config.max_steps
     assert log[-1]["train_loss"] < 0.6 * log[0]["train_loss"]
@@ -111,7 +118,7 @@ def test_train_applies_lr_and_clipping():
     # 优化器是原地修改，所以必须使用.clone()
     before = [p.detach().clone() for p in model.parameters()]
 
-    list(train(model, tokens, tokens, config, "cpu"))
+    run_train(model, tokens, tokens, config)
 
     for p, q in zip(model.parameters(), before):
         change = (p - q).abs().max().item()
@@ -139,7 +146,7 @@ def test_train_accumulates_and_clears_gradients():
     config = TrainConfig(
         batch_size=2, seq_len=8, accum_steps=2, max_steps=3, max_lr=0.0, min_lr=0.0
     )
-    log = list(train(model, tokens, tokens, config, "cpu"))
+    log = run_train(model, tokens, tokens, config)
 
     for record in log:
         assert record["grad_norm"] == pytest.approx(expected, rel=1e-4)
@@ -157,8 +164,7 @@ def test_train_with_bf16_matches_fp32():
         eval_interval=10,
         use_bf16=True,
     )
-    log_use_bf16 = list(train(model, tokens, tokens, config, "cpu"))
-
+    log_use_bf16 = run_train(model, tokens, tokens, config)
     for p in model.parameters():
         assert p.dtype == torch.float32
 
@@ -172,7 +178,7 @@ def test_train_with_bf16_matches_fp32():
         max_lr=1e-2,
         eval_interval=10,
     )
-    log_not_use_bf16 = list(train(model, tokens, tokens, config, "cpu"))
+    log_not_use_bf16 = run_train(model, tokens, tokens, config)
 
     for p in model.parameters():
         assert p.dtype == torch.float32

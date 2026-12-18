@@ -9,7 +9,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from gpt.data import TokenLoader
 from gpt.model import GPT, GPTConfig
+from gpt.optim import build_optimizer
 from gpt.train import TrainConfig, train
 
 
@@ -56,7 +58,13 @@ def main() -> None:
 
     model = GPT(model_config).to(device)
     with open(args.output_dir / "log.jsonl", "w", encoding="utf-8") as f:
-        for record in train(model, train_tokens, val_tokens, train_config, device):
+        optimizer = build_optimizer(
+            model, train_config.max_lr, train_config.weight_decay
+        )
+        loader = TokenLoader(
+            train_tokens, train_config.batch_size, train_config.seq_len
+        )
+        for record in train(model, optimizer, loader, val_tokens, train_config, device):
             f.write(json.dumps(record) + "\n")  # 每一步一行
             f.flush()  # 立刻写入磁盘
             if "val_loss" in record:
