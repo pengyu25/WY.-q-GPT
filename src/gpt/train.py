@@ -67,6 +67,8 @@ def train(
     # 每个 token 的训练计算量只取决于模型结构与序列长度，循环前算一次
     token_flops = flops_per_token(model.config, config.seq_len)
 
+    train_start = time.perf_counter()  # 总时间计时
+
     for step in range(config.max_steps):
         start = time.perf_counter()  # 每步开头计时
         lr = learning_rate_at(
@@ -116,4 +118,5 @@ def train(
                 record["val_loss"] = evaluate(
                     model, val_tokens, config.batch_size, config.seq_len, device
                 )
+        record["elapsed_sec"] = time.perf_counter() - train_start  # 记录总用时
         yield record

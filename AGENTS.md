@@ -142,7 +142,9 @@
 - **阶段 4 ⑤ FLOPs 与 MFU**：用户推导 Linear 前向 2·C_in·C_out、反向 4 倍于权重个数，得每个 token 6N；N = 12LC² + VC = 123,532,032（与总参数差 907,776，即 wpe、bias、LayerNorm）；注意力无参数的两次矩阵乘法为 12LTC。`model.py` 新增 `flops_per_token(config, seq_len)`，124M、T=1024 时为 8.54 亿，注意力占约 13%。实测 bf16 矩阵乘法峰值约 32 TFLOPS（fp32 9 TFLOPS），124M、B=4、T=1024 的 1.54 万 tokens/s 对应约 13.2 TFLOPS，**MFU 约 41%**（相对实测峰值）。测试 2 个，已验证注意力项误用 `block_size`、漏 lm_head、系数写成 4 时均失败。共 89 个测试。
 - **两台电脑的分工（初步）**：5060 笔记本开发与测试，5080 台式机做阶段 5 正式训练（估计快 2 到 3 倍，待实测），可用 VS Code Remote-SSH 远程操作。5060 上 124M 约 1.5 万 tokens/s，10 亿 token 约 18 小时。
 - **MFU 已写入日志**：`TrainConfig.peak_flops`（默认 32e12，即本机实测 bf16 峰值），`train` 在循环前算一次 `flops_per_token`，每步停表后记录 `mfu`。6 层模型、T=256、bf16 实测约 5.5 万 tokens/s、MFU 约 32%（小模型与短序列时非矩阵乘法部分占比更大）。
-- **下一项**：测 124M 在 T=1024、bf16 下各 micro batch 的激活显存与速度，选定 B，并用梯度累积凑出约 50 万 token 的有效 batch；之后进入 ⑥ checkpoint 与续训。
+- **124M micro batch 已选定**：`scripts/benchmark_batch.py` 一次测多个 B（bf16、T=1024、每组 15 步取后 10 步中位数，某步超过 2 秒即判为超出显存）。结果：B=1 1.15 万 tokens/s、2.59 GiB；B=2 1.54 万、3.43 GiB；**B=4 1.73 万、MFU 46%、5.23 GiB**；B=6 因 7.02 GiB 超过空闲的 6.88 GiB（显卡共 7.93 GiB，系统占约 1 GiB）被挪到内存，反而降到 1.23 万；B=8 超出显存。选定 **B=4、accum_steps=128**，每次更新 2¹⁹ = 524,288 个 token，约 30 秒；10 亿 token 约 16 小时。每行激活约 0.84 GiB，其中 fp32 logits 约 0.19 GiB。
+- **日志新增 `elapsed_sec`**：从训练开始到该步结束的总时长（含评估），与只计训练部分的 `tokens_per_sec` 互补。
+- **下一项**：⑥ checkpoint 与中断续训（模型、优化器状态、步数、`TokenLoader.position`），验收为中断续训后损失曲线与连续训练重合。
 
 ## 进度记录
 
@@ -206,3 +208,4 @@
 | 2026-12-17 | 用户用 bf16 跑完莎士比亚，验证损失 5.22（fp32 为 5.20）、4.97 万 tokens/s；运行时仅测试文件未提交，核对训练代码与 `1f20300` 相同后写入 README。SDPA：基准测试中 124M 手写注意力显存超出 8 GiB、被 Windows 挪到共享内存后极慢，讲解分数矩阵随 T² 增长与 Flash Attention 分块计算不保存 T×T 矩阵。用户把手写注意力移入测试作为参考实现，初版掩码多用了两个下标且漏了 `~`；讲解二维掩码可直接广播、旧代码可由 Git 找回（用户选择保留注释）。87 个测试与 ruff 通过，已提交。 | `torch.compile`。 |
 | 2026-12-17 | `torch.compile` 因缺少 Triton 不可用，安装第三方包的尝试被拦截，按计划记录并跳过；讲解它只影响速度。用户询问阶段 5 的耗时与是否换到 5080，给出粗略估算、两台电脑结果不逐位相同但结论一致、可用 Remote-SSH 远程操作。推导 FLOPs：用户得出 Linear 为 6·C_in·C_out（bias 只多 C_out 次加法）、N = 12LC² + VC；注意力项起初把点积长度当成 T、得到整个序列的 CT²，纠正为每个 token 12LTC；占比与 MFU 的单位算错，纠正为 13% 与 41%。`flops_per_token` 公式正确，函数名写成 `float_per_token`，测试中又一次把类 `GPTConfig` 当实例传入，助手改正。89 个测试与 ruff 通过，已提交。 | MFU 写入日志、micro batch 与显存。 |
 | 2026-12-17 | 用户问 MFU 在哪一步计算，讲解它依赖停表后的 tokens/s，而每 token 的计算量可在循环前算一次。实现正确；助手把与函数名几乎相同的变量 `flops_per_tokens` 改为 `token_flops`、`token_per_sec` 改为复数，并补上 `0 < mfu < 1` 的断言。89 个测试与 ruff 通过，已提交。 | micro batch 与激活显存。 |
+| 2026-12-18 | 用户估算每行激活约 0.835 GiB、不留余量时 B 最大 7、凑 2¹⁹ 需 accum 128，全部正确；讲解留余量的原因（实测空闲仅 6.88 GiB）与 B 取 2 的幂才能整除 2¹⁹。讲解基准脚本一次跑完的注意事项、`del` 与 `empty_cache` 的分工、优化器随生成器释放。用户的基准脚本有参数名、括号位置、未传 B 与 T、读取不存在的键等问题，按用户要求由助手改好并实测，选定 B=4。用户在日志里加入每步耗时，建议改为含评估的总时长 `elapsed_sec`；助手补上递增断言。89 个测试与 ruff 通过，已提交。 | checkpoint 与续训。 |
