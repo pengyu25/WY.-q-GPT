@@ -1,3 +1,4 @@
+import dataclasses
 import itertools
 
 import numpy as np
@@ -231,9 +232,40 @@ def test_resume_matches_continuous_training(tmp_path):
     model_c, _ = make_model_and_tokens(1)
     optimizer_c = build_optimizer(model_c, config.max_lr, config.weight_decay)
     loader_c = TokenLoader(tokens, config.batch_size, config.seq_len)
-    next_step = load_checkpoint(path, model_c, optimizer_c, loader_c, "cpu")
+    next_step = load_checkpoint(
+        path, model_c, optimizer_c, loader_c, "cpu", model_c.config, config
+    )
     log_c = list(
-        train(model_c, optimizer_c, loader_c, tokens, config, "cpu", next_step)
+        train(
+            model_c, optimizer_c, loader_c, tokens, config, "cpu", start_step=next_step
+        )
     )
 
     assert deterministic_part(log_a) == deterministic_part(log_b + log_c)
+
+
+def test_load_checkpoint_rejects_changed_config(tmp_path):
+    path = tmp_path / "checkpoint.pt"
+    config = TrainConfig(batch_size=2, seq_len=8, max_steps=10)
+
+    model, tokens = make_model_and_tokens(0)
+    optimizer = build_optimizer(model, config.max_lr, config.weight_decay)
+    loader = TokenLoader(tokens, config.batch_size, config.seq_len)
+    save_checkpoint(path, model, optimizer, loader, 0, model.config, config)
+
+    changed = dataclasses.replace(config, max_steps=20)
+
+    new_model, _ = make_model_and_tokens(1)
+    new_optimizer = build_optimizer(new_model, changed.max_lr, changed.weight_decay)
+    new_loader = TokenLoader(tokens, changed.batch_size, changed.seq_len)
+    before = [p.detach().clone() for p in new_model.parameters()]
+
+    # match：它检查报错信息里包含这段文字
+    with pytest.raises(ValueError, match="max_steps"):
+        load_checkpoint(
+            path, new_model, new_optimizer, new_loader, "cpu", new_model.config, changed
+        )
+
+    # 确认模型没有被改动
+    for p, q in zip(new_model.parameters(), before):
+        assert torch.equal(p, q)

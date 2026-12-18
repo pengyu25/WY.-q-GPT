@@ -146,7 +146,9 @@
 - **日志新增 `elapsed_sec`**：从训练开始到该步结束的总时长（含评估），与只计训练部分的 `tokens_per_sec` 互补。
 - **`train` 改为由调用方持有优化器与 loader**：签名为 `train(model, optimizer, loader, val_tokens, config, device, start_step=0)`，循环 `range(start_step, max_steps)`，loader 形状与配置不一致时抛出 `ValueError`。lr 由 `learning_rate_at(step)` 计算，无需保存。测试新增辅助函数 `run_train`；两个脚本在 `model.to(device)` 之后创建优化器与 loader。改动前后 60 步 bf16 训练逐位相同。
 - **阶段 4 ⑥ checkpoint 函数已完成**：`src/gpt/checkpoint.py` 的 `save_checkpoint` 保存模型、优化器（含 m、v 与每个参数的步数）、`loader_position`、`next_step` 与用 `asdict` 转成字典的两份配置；`load_checkpoint` 用 `map_location` 恢复到传入对象并返回 `next_step`。配置须转成字典，否则 PyTorch 2.6 起默认的 `weights_only=True` 会拒绝加载自定义类（pickle 加载自定义对象可执行任意代码），不改用 `weights_only=False`。续训测试：连续 10 步与"5 步、保存、换种子新建、加载、再 5 步"的确定字段完全相等；用非周期的随机 token，否则不恢复 loader 位置也测不出。已验证不恢复模型、优化器、位置，以及 `next_step` 多加 1 时均失败。不恢复优化器时续训第 2 步起损失即分开。共 90 个测试。
-- **下一项**：在 `scripts/train.py` 中定期保存 checkpoint 并支持 `--resume`，在 GPU 上验收中断续训后损失曲线与连续训练重合；之后阶段 4 验收、打 `stage-4` 标签。
+- **阶段 4 ⑥ 训练脚本支持保存与续训**：`scripts/train.py` 新增 `--checkpoint-interval`（默认 100）与 `--resume`。checkpoint 固定为 `<output-dir>/checkpoint.pt`，每隔若干步及最后一步保存，先写 `.tmp` 再 `replace` 改名保证磁盘上始终有完整文件；先写日志再保存。续训时 `load_checkpoint` 先核对两份配置（不一致抛出列明差异的 `ValueError`，缺键用 `get`），再恢复状态；`truncate_log` 删掉 `step >= next_step` 的旧记录后以追加模式继续。新增测试：配置不一致时报错且不改动传入的模型。GPU 验收（6 层、bf16、100 步、每 40 步保存，在第 40 步后中断再续训）：与连续训练的 100 条日志**逐位相同**，验证损失均为 6.2947（第 49 步）、5.7985（第 99 步）。已知局限：续训时 `elapsed_sec` 从 0 重新计时。共 91 个测试。
+- **阶段 4 已验收**：单 batch 过拟合到 0.039；莎士比亚训练曲线正常（验证损失 5.20 / bf16 5.22）；124M、B=4、T=1024 测得 1.73 万 tokens/s、MFU 46%；中断续训与连续训练逐位相同。`torch.compile` 因缺 Triton 跳过。"数据分片"尚未实现，移到阶段 5 的 FineWeb-Edu 数据准备中完成。
+- **下一项**：用户打 `stage-4` 标签，进入阶段 5：先讲交叉熵、困惑度与 BPB 的关系，再写 HellaSwag 评估并用 OpenAI 权重验证（约 0.29），然后准备分片的 FineWeb-Edu 数据。
 
 ## 进度记录
 
@@ -213,3 +215,4 @@
 | 2026-12-18 | 用户估算每行激活约 0.835 GiB、不留余量时 B 最大 7、凑 2¹⁹ 需 accum 128，全部正确；讲解留余量的原因（实测空闲仅 6.88 GiB）与 B 取 2 的幂才能整除 2¹⁹。讲解基准脚本一次跑完的注意事项、`del` 与 `empty_cache` 的分工、优化器随生成器释放。用户的基准脚本有参数名、括号位置、未传 B 与 T、读取不存在的键等问题，按用户要求由助手改好并实测，选定 B=4。用户在日志里加入每步耗时，建议改为含评估的总时长 `elapsed_sec`；助手补上递增断言。89 个测试与 ruff 通过，已提交。 | checkpoint 与续训。 |
 | 2026-12-18 | checkpoint 前置：用户列出需保存模型参数、m、v、步数与 loader 位置，讲解 lr 可由步数算出无需保存、还需保存配置；讲解不保存优化器会使偏差修正重新开始、不保存位置会从数据开头重读。选定做法 B，由脚本持有优化器与 loader，利用生成器在 yield 处暂停来保存。用户修改 `train` 与测试，助手修改基准脚本；89 个测试与 ruff 通过，60 步训练与改动前逐位相同，已提交。 | `save_checkpoint`/`load_checkpoint` 与续训测试。 |
 | 2026-12-18 | checkpoint：讲解保存 `next_step` 而非已完成步数、`map_location`、`tmp_path`，以及中断时不应改小 `max_steps`（它决定学习率曲线）而应在第 4 步后 `break`。用户的初版直接保存配置对象被 `weights_only` 拒绝，讲解 pickle 的安全风险与用 `asdict` 只存基本数据；`train_config` 误存为模型配置；整条日志比较会受计时字段影响，改为只比较确定字段。助手发现周期为 16 的数据使不恢复 loader 位置也能通过，改用随机 token。90 个测试与 ruff 通过，4 种故意改错均被发现，已提交。 | 训练脚本支持保存与续训，GPU 上验收。 |
+| 2026-12-18 | 带写配置不一致的测试，讲解 `dataclasses.replace`、`pytest.raises(match=...)`、用不同种子与参数快照检验"先检查再恢复"的顺序。带写训练脚本的保存与续训，讲解日志截断、先写临时文件再改名、续训时核对配置、`--resume` 用开关而非路径。脚本初版依次有 `out_dir` 拼写、`mkdir` 调用两次、`json.load` 与 `json.loads` 混淆、`write_text` 传入列表；修正后又因 `step + 1 % interval` 的运算符优先级只在最后一步保存。GPU 上中断续训与连续训练的 100 条日志逐位相同。91 个测试与 ruff 通过，已提交。阶段 4 验收。 | 打 `stage-4` 标签，进入阶段 5。 |

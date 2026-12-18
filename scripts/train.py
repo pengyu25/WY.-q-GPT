@@ -9,10 +9,18 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from gpt.checkpoint import load_checkpoint, save_checkpoint
 from gpt.data import TokenLoader
 from gpt.model import GPT, GPTConfig
 from gpt.optim import build_optimizer
 from gpt.train import TrainConfig, train
+
+
+def truncate_log(log_path: Path, next_step: int) -> None:
+    """删掉 step >= next_step 的记录，这些步续训时会重新训练"""
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    kept = [line for line in lines if json.loads(line)["step"] < next_step]
+    log_path.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
 
 
 def main() -> None:
@@ -24,7 +32,20 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     # action="store_true" 表示命令行写了 --bf16 就是 True，不写就是 False，后面不用跟值
     parser.add_argument("--bf16", action="store_true")
+    parser.add_argument(
+        "--checkpoint-interval",
+        type=int,
+        default=100,
+        help="每隔几步保存一次 checkpoint",
+    )
+    parser.add_argument(
+        "--resume", action="store_true", help="从输出目录中的 checkpoint 续训"
+    )
     args = parser.parse_args()
+
+    config_path = args.output_dir / "config.json"
+    log_path = args.output_dir / "log.jsonl"
+    checkpoint_path = args.output_dir / "checkpoint.pt"
 
     torch.manual_seed(args.seed)
     train_config = TrainConfig(max_steps=args.max_steps, use_bf16=args.bf16)
@@ -34,41 +55,74 @@ def main() -> None:
     train_tokens = np.load(args.data_dir / "train.npy")
     val_tokens = np.load(args.data_dir / "val.npy")
 
-    # parents=True 会把中间缺少的目录一起建好
-    args.output_dir.mkdir(parents=True)
-    # 拿到当前的 Git commit
-    # capture_output 接收输出，text 转成字符串，check 命令失败时报错，.strip() 去掉末尾的换行
-    commit = subprocess.run(
-        ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-    ).stdout.strip()
-    status = subprocess.run(
-        ["git", "status", "--porcelain"], capture_output=True, text=True, check=True
-    ).stdout
-    run = {
-        "git_commit": commit,
-        "git_dirty": bool(status.strip()),  # True 表示有未提交的修改
-        "seed": args.seed,
-        "data_dir": str(args.data_dir),
-        "model": asdict(model_config),  # asdict 把配置对象转成字典
-        "train": asdict(train_config),
-    }
-    config_path = args.output_dir / "config.json"
-    # write_text 把字符串写进文件, json.dumps 把字典转成 JSON 字符串，indent=2 让它分行缩进
-    config_path.write_text(json.dumps(run, indent=2), encoding="utf-8")
-
     model = GPT(model_config).to(device)
-    with open(args.output_dir / "log.jsonl", "w", encoding="utf-8") as f:
-        optimizer = build_optimizer(
-            model, train_config.max_lr, train_config.weight_decay
+    optimizer = build_optimizer(model, train_config.max_lr, train_config.weight_decay)
+    loader = TokenLoader(train_tokens, train_config.batch_size, train_config.seq_len)
+
+    if args.resume:
+        start_step = load_checkpoint(
+            checkpoint_path,
+            model,
+            optimizer,
+            loader,
+            device,
+            model_config,
+            train_config,
         )
-        loader = TokenLoader(
-            train_tokens, train_config.batch_size, train_config.seq_len
-        )
-        for record in train(model, optimizer, loader, val_tokens, train_config, device):
+        truncate_log(log_path, start_step)  # 删掉 start_step 之后的旧记录
+        log_mode = "a"
+    else:
+        args.output_dir.mkdir(parents=True)
+        # 拿到当前的 Git commit
+        # capture_output 接收输出，text 转成字符串，check 命令失败时报错，.strip() 去掉末尾的换行
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        status = subprocess.run(
+            ["git", "status", "--porcelain"], capture_output=True, text=True, check=True
+        ).stdout
+        run = {
+            "git_commit": commit,
+            "git_dirty": bool(status.strip()),  # True 表示有未提交的修改
+            "seed": args.seed,
+            "data_dir": str(args.data_dir),
+            "model": asdict(model_config),  # asdict 把配置对象转成字典
+            "train": asdict(train_config),
+        }
+        # write_text 把字符串写进文件, json.dumps 把字典转成 JSON 字符串，indent=2 让它分行缩进
+        config_path.write_text(json.dumps(run, indent=2), encoding="utf-8")
+        start_step = 0
+        log_mode = "w"
+
+    with open(log_path, log_mode, encoding="utf-8") as f:
+        for record in train(
+            model,
+            optimizer,
+            loader,
+            val_tokens,
+            train_config,
+            device,
+            start_step=start_step,
+        ):
             f.write(json.dumps(record) + "\n")  # 每一步一行
             f.flush()  # 立刻写入磁盘
             if "val_loss" in record:
                 print(record)
+
+            step = record["step"]
+            is_last_step = step == train_config.max_steps - 1
+            if (step + 1) % args.checkpoint_interval == 0 or is_last_step:
+                tmp_path = checkpoint_path.with_suffix(".tmp")
+                save_checkpoint(
+                    tmp_path,
+                    model,
+                    optimizer,
+                    loader,
+                    step + 1,
+                    model_config,
+                    train_config,
+                )
+                tmp_path.replace(checkpoint_path)  # 写完再改名，旧文件始终完整
 
 
 if __name__ == "__main__":

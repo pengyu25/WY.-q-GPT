@@ -38,9 +38,25 @@ def load_checkpoint(
     optimizer: torch.optim.Optimizer,
     loader: TokenLoader,
     device: str,
+    model_config: GPTConfig,
+    train_config: TrainConfig,
 ) -> int:
-    """把文件里的状态恢复到传入的对象上，返回续训应从哪一步开始"""
+    """把文件里的状态恢复到传入的对象上，返回续训应从哪一步开始; 配置与保存时不一致时抛出 ValueError"""
     checkpoint = torch.load(path, map_location=device)
+    for name, config in (
+        ("model_config", model_config),
+        ("train_config", train_config),
+    ):
+        saved = checkpoint[name]
+        current = asdict(config)
+        if saved != current:
+            changed = {
+                # 以后 TrainConfig 新增了一个字段，用旧的 checkpoint 续训时，saved 里没有这个键，saved[k] 就会报 KeyError
+                k: (saved.get(k), current[k])
+                for k in current
+                if saved.get(k) != current[k]
+            }
+            raise ValueError(f"{name} 与 checkpoint 不一致：{changed}")
     model.load_state_dict(checkpoint["model"])
     optimizer.load_state_dict(checkpoint["optimizer"])
     loader.position = checkpoint["loader_position"]
