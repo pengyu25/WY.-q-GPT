@@ -20,10 +20,12 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--max-steps", type=int, default=TrainConfig.max_steps)
     parser.add_argument("--seed", type=int, default=0)
+    # action="store_true" 表示命令行写了 --bf16 就是 True，不写就是 False，后面不用跟值
+    parser.add_argument("--bf16", action="store_true")
     args = parser.parse_args()
 
     torch.manual_seed(args.seed)
-    train_config = TrainConfig(max_steps=args.max_steps)
+    train_config = TrainConfig(max_steps=args.max_steps, use_bf16=args.bf16)
     model_config = GPTConfig(block_size=256, n_layer=6, n_head=6, n_embd=384)
     device = "cuda" if torch.cuda.is_available() else "cpu"
 

@@ -138,3 +138,40 @@ def test_train_accumulates_and_clears_gradients():
 
     for record in log:
         assert record["grad_norm"] == pytest.approx(expected, rel=1e-4)
+
+
+def test_train_with_bf16_matches_fp32():
+    model, tokens = make_model_and_tokens()
+    config = TrainConfig(
+        batch_size=2,
+        seq_len=8,
+        accum_steps=2,
+        max_steps=5,
+        warmup_steps=5,
+        max_lr=1e-2,
+        eval_interval=10,
+        use_bf16=True,
+    )
+    log_use_bf16 = list(train(model, tokens, tokens, config, "cpu"))
+
+    for p in model.parameters():
+        assert p.dtype == torch.float32
+
+    model, tokens = make_model_and_tokens()
+    config = TrainConfig(
+        batch_size=2,
+        seq_len=8,
+        accum_steps=2,
+        max_steps=5,
+        warmup_steps=5,
+        max_lr=1e-2,
+        eval_interval=10,
+    )
+    log_not_use_bf16 = list(train(model, tokens, tokens, config, "cpu"))
+
+    for p in model.parameters():
+        assert p.dtype == torch.float32
+
+    for p, q in zip(log_use_bf16, log_not_use_bf16):
+        assert p["train_loss"] == pytest.approx(q["train_loss"], rel=1e-3)
+        assert p["train_loss"] != q["train_loss"]

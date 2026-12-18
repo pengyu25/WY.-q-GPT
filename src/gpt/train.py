@@ -44,6 +44,7 @@ class TrainConfig:
     weight_decay: float = 0.1
     max_grad_norm: float = 1.0
     eval_interval: int = 50  # 每隔几步评估一次
+    use_bf16: bool = False
 
 
 def train(
@@ -56,6 +57,10 @@ def train(
     """训练 max_steps 步，每训练一步，交出这一步的日志"""
     optimizer = build_optimizer(model, config.max_lr, config.weight_decay)
     loader = TokenLoader(train_tokens, config.batch_size, config.seq_len)
+
+    # torch.autocast 会自动为每种运算选择格式
+    autocast = torch.autocast(device, dtype=torch.bfloat16, enabled=config.use_bf16)
+
     for step in range(config.max_steps):
         start = time.perf_counter()  # 每步开头计时
         lr = learning_rate_at(
@@ -69,7 +74,11 @@ def train(
         for _ in range(config.accum_steps):
             x, y = loader.next_batch()
             x, y = x.to(device), y.to(device)
-            _, loss = model(x, y)
+            # 矩阵乘法 (nn.Linear、@): bf16
+            # softmax、LayerNorm、交叉熵: fp32
+            # 反向会沿用前向的格式
+            with autocast:
+                _, loss = model(x, y)
             loss = loss / config.accum_steps
             loss.backward()  # 真正梯度累加的步骤
             train_loss += loss.item()
@@ -94,7 +103,8 @@ def train(
             "tokens_per_sec": n_tokens / elapsed,
         }
         if (step + 1) % config.eval_interval == 0 or step == config.max_steps - 1:
-            record["val_loss"] = evaluate(
-                model, val_tokens, config.batch_size, config.seq_len, device
-            )
+            with autocast:
+                record["val_loss"] = evaluate(
+                    model, val_tokens, config.batch_size, config.seq_len, device
+                )
         yield record
