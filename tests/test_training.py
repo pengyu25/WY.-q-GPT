@@ -1,3 +1,5 @@
+import itertools
+
 import numpy as np
 import pytest
 import torch
@@ -91,7 +93,7 @@ def test_train_reduces_loss_and_logs_each_step():
         assert 0 < record["mfu"] < 1
     assert [r["step"] for r in log if "val_loss" in r] == [9, 19, 24]
     elapsed = [r["elapsed_sec"] for r in log]
-    assert all(a < b for a, b in zip(elapsed, elapsed[1:]))
+    assert all(a < b for a, b in itertools.pairwise(elapsed))
 
 
 def test_train_applies_lr_and_clipping():
