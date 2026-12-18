@@ -60,18 +60,19 @@ class CausalSelfAttention(nn.Module):
         self.c_attn = nn.Linear(config.n_embd, 3 * config.n_embd)
         # (B, T, C) → (B, T, C), 把各个头拼回后的结果再做一次投影，混合不同头的信息
         self.c_proj = nn.Linear(config.n_embd, config.n_embd)
-        mask = torch.tril(
-            torch.ones(config.block_size, config.block_size, dtype=torch.bool)
-        )
+        # mask = torch.tril(
+        #     torch.ones(config.block_size, config.block_size, dtype=torch.bool)
+        # )
         # 掩码也需要搬到GPU上，用register_buffer 注册
         # 前两维的 1 可以广播到 (B, n_head)
         # 按最长的 block_size 构造一次，前向时根据实际长度 T 取前 T 行 T 列：self.mask[:, :, :T, :T]
         # persistent=False 表示不保存到 state_dict 里
-        self.register_buffer(
-            "mask",
-            mask.view(1, 1, config.block_size, config.block_size),
-            persistent=False,
-        )
+        # self.register_buffer(
+        #     "mask",
+        #     mask.view(1, 1, config.block_size, config.block_size),
+        #     persistent=False,
+        # )
+        # 由于 forward 中直接使用 F.scaled_dot_product_attention， mask 缓冲区无需使用，暂时注释掉
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         B, T, C = x.shape
@@ -83,10 +84,13 @@ class CausalSelfAttention(nn.Module):
         v = v.view(B, T, self.n_head, self.head_dim).transpose(1, 2)  # (B, nh, T, hd)
 
         # @ 只对最后两维做矩阵乘法，前面的维度都当作批量维度，各自独立计算, 可以同时算出所有头的结果
-        att = q @ k.transpose(-2, -1) * self.head_dim**-0.5  # (B, nh, T, T)
-        att = att.masked_fill(~self.mask[:, :, :T, :T], float("-inf"))
-        weight = torch.softmax(att, dim=-1)
-        y = weight @ v  # (B, nh, T, hd)
+        # att = q @ k.transpose(-2, -1) * self.head_dim**-0.5  # (B, nh, T, T)
+        # att = att.masked_fill(~self.mask[:, :, :T, :T], float("-inf"))
+        # weight = torch.softmax(att, dim=-1)
+        # y = weight @ v  # (B, nh, T, hd)
+        # 上述为我手写的注意力计算，由于不使用 Flash Attention 会导致显存峰值超出上限，这里暂时先直接使用 torch 库中的内容
+        # 使用 SDPA 是为了不保存 (B, nh, T, T) 的分数矩阵，T=1024 时显存从 8.6 GiB 降到 5.2 GiB
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=True)  # (B, nh, T, hd)
         y = y.transpose(1, 2).contiguous().view(B, T, C)
         context = self.c_proj(y)
         return context

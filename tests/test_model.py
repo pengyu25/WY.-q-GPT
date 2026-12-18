@@ -2,7 +2,6 @@ import math
 
 import pytest
 import torch
-import torch.nn.functional as F
 
 from gpt.model import (
     GPT,
@@ -64,7 +63,7 @@ def test_attention_is_causal():
     assert not torch.allclose(context[:, -1, :], context2[:, -1, :])
 
 
-def test_attention_matches_sdpa():
+def test_attention_matches_manual_computation():
     torch.manual_seed(0)
     config = make_small_config()
     attention = CausalSelfAttention(config)
@@ -77,7 +76,11 @@ def test_attention_matches_sdpa():
     q = q.view(B, T, config.n_head, head_dim).transpose(1, 2)
     k = k.view(B, T, config.n_head, head_dim).transpose(1, 2)
     v = v.view(B, T, config.n_head, head_dim).transpose(1, 2)
-    y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+    mask = torch.tril(torch.ones(T, T, dtype=torch.bool))  # (T, T)
+    att = q @ k.transpose(-2, -1) * head_dim**-0.5  # (B, nh, T, T)
+    att = att.masked_fill(~mask, float("-inf"))
+    weight = torch.softmax(att, dim=-1)
+    y = weight @ v  # (B, nh, T, hd)
     y = y.transpose(1, 2).contiguous().view(B, T, C)
     context = attention.c_proj(y)
 
