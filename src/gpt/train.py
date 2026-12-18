@@ -46,9 +46,8 @@ class TrainConfig:
     max_grad_norm: float = 1.0
     eval_interval: int = 50  # 每隔几步评估一次
     use_bf16: bool = False
-    peak_flops: float = (
-        32e12  # 计算 MFU 用的峰值算力；RTX 5060 Laptop 实测 bf16 矩阵乘法
-    )
+    # 计算 MFU 用的峰值算力；默认值为 RTX 5060 Laptop 实测的 bf16 矩阵乘法速度
+    peak_flops: float = 32e12
 
 
 def train(
