@@ -285,3 +285,10 @@ def sample_next_token(
         # 输出每一行抽中的类别编号（也就是 token id），dtype 为 long
         token_ids = torch.multinomial(probs, num_samples=1, generator=generator)
     return token_ids
+
+
+def flops_per_token(config: GPTConfig, seq_len: int) -> int:
+    """训练时每个 token 的浮点运算次数：6N（带权重的矩阵乘法）+ 12·L·T·C（注意力）"""
+    # 参与矩阵乘法的权重个数：每个 Block 12C²，加上与 wte 共享的 lm_head（VC）
+    N = 12 * config.n_layer * config.n_embd**2 + config.vocab_size * config.n_embd
+    return 6 * N + 12 * config.n_layer * seq_len * config.n_embd

@@ -10,6 +10,7 @@ from gpt.model import (
     CausalSelfAttention,
     GPTConfig,
     count_parameters,
+    flops_per_token,
     sample_next_token,
 )
 
@@ -288,3 +289,20 @@ def test_gpt_overfits_single_batch():
         optimizer.step()
 
     assert loss.item() < 0.05
+
+
+def test_flops_per_token_gpt2_small():
+    config = GPTConfig()
+
+    assert (
+        flops_per_token(config, seq_len=1024) == 6 * 123_532_032 + 12 * 12 * 1024 * 768
+    )
+
+
+def test_flops_per_token_attention_term_scales_with_seq_len():
+    config = GPTConfig()
+
+    assert (
+        flops_per_token(config, 1024) - flops_per_token(config, 512)
+        == 12 * 12 * 512 * 768
+    )
