@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from gpt.data import TokenLoader
+from gpt.model import flops_per_token
 from gpt.optim import build_optimizer, learning_rate_at
 
 
@@ -45,6 +46,9 @@ class TrainConfig:
     max_grad_norm: float = 1.0
     eval_interval: int = 50  # 每隔几步评估一次
     use_bf16: bool = False
+    peak_flops: float = (
+        32e12  # 计算 MFU 用的峰值算力；RTX 5060 Laptop 实测 bf16 矩阵乘法
+    )
 
 
 def train(
@@ -60,6 +64,9 @@ def train(
 
     # torch.autocast 会自动为每种运算选择格式
     autocast = torch.autocast(device, dtype=torch.bfloat16, enabled=config.use_bf16)
+
+    # 每个 token 的训练计算量只取决于模型结构与序列长度，循环前算一次
+    token_flops = flops_per_token(model.config, config.seq_len)
 
     for step in range(config.max_steps):
         start = time.perf_counter()  # 每步开头计时
@@ -94,13 +101,16 @@ def train(
         grad_norm = grad_norm.item()
         elapsed = time.perf_counter() - start
         n_tokens = config.batch_size * config.seq_len * config.accum_steps
+        tokens_per_sec = n_tokens / elapsed
+        mfu = token_flops * tokens_per_sec / config.peak_flops
 
         record = {
             "step": step,
             "lr": lr,
             "train_loss": train_loss,
             "grad_norm": grad_norm,
-            "tokens_per_sec": n_tokens / elapsed,
+            "tokens_per_sec": tokens_per_sec,
+            "mfu": mfu,
         }
         if (step + 1) % config.eval_interval == 0 or step == config.max_steps - 1:
             with autocast:

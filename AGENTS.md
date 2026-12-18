@@ -141,7 +141,8 @@
 - **`torch.compile` 暂时跳过**：Windows 版 PyTorch 不带 Triton，实测报 `TritonMissing`。它只影响速度（合并逐元素运算，估计提升 1.2 到 2 倍），不影响结果。以后可在 5080 的 WSL2 中或尝试 `triton-windows` 再启用。
 - **阶段 4 ⑤ FLOPs 与 MFU**：用户推导 Linear 前向 2·C_in·C_out、反向 4 倍于权重个数，得每个 token 6N；N = 12LC² + VC = 123,532,032（与总参数差 907,776，即 wpe、bias、LayerNorm）；注意力无参数的两次矩阵乘法为 12LTC。`model.py` 新增 `flops_per_token(config, seq_len)`，124M、T=1024 时为 8.54 亿，注意力占约 13%。实测 bf16 矩阵乘法峰值约 32 TFLOPS（fp32 9 TFLOPS），124M、B=4、T=1024 的 1.54 万 tokens/s 对应约 13.2 TFLOPS，**MFU 约 41%**（相对实测峰值）。测试 2 个，已验证注意力项误用 `block_size`、漏 lm_head、系数写成 4 时均失败。共 89 个测试。
 - **两台电脑的分工（初步）**：5060 笔记本开发与测试，5080 台式机做阶段 5 正式训练（估计快 2 到 3 倍，待实测），可用 VS Code Remote-SSH 远程操作。5060 上 124M 约 1.5 万 tokens/s，10 亿 token 约 18 小时。
-- **下一项**：在 `train` 日志中记录 MFU（峰值算力作为 `TrainConfig` 字段）；测激活显存并选定 124M 的 micro batch；之后进入 ⑥ checkpoint 与续训。
+- **MFU 已写入日志**：`TrainConfig.peak_flops`（默认 32e12，即本机实测 bf16 峰值），`train` 在循环前算一次 `flops_per_token`，每步停表后记录 `mfu`。6 层模型、T=256、bf16 实测约 5.5 万 tokens/s、MFU 约 32%（小模型与短序列时非矩阵乘法部分占比更大）。
+- **下一项**：测 124M 在 T=1024、bf16 下各 micro batch 的激活显存与速度，选定 B，并用梯度累积凑出约 50 万 token 的有效 batch；之后进入 ⑥ checkpoint 与续训。
 
 ## 进度记录
 
@@ -204,3 +205,4 @@
 | 2026-12-17 | bf16：讲解浮点数的指数位与尾数位，fp16 范围小（70000 溢出、1e-8 变 0）、bf16 精度低（1.001→1.0、257→256）；用户正确回答梯度下溢的后果与参数须用 fp32（1.0 + 0.0001 = 1.0）。讲解 autocast 只决定前向运算的格式、反向沿用前向格式、参数转换节点的反向把梯度转回 fp32、评估也用同样格式以便对比。用户问训练为何在 max_steps 停止，讲解 `range` 到不了 max_steps、末端分支用于防止余弦回升、需要尾段时应把衰减步数与训练步数分开。用户提出 25 步的测试配置，实测余量仅 2 倍，改为 5 步。87 个测试与 ruff 通过，已提交。 | bf16 重跑与 SDPA。 |
 | 2026-12-17 | 用户用 bf16 跑完莎士比亚，验证损失 5.22（fp32 为 5.20）、4.97 万 tokens/s；运行时仅测试文件未提交，核对训练代码与 `1f20300` 相同后写入 README。SDPA：基准测试中 124M 手写注意力显存超出 8 GiB、被 Windows 挪到共享内存后极慢，讲解分数矩阵随 T² 增长与 Flash Attention 分块计算不保存 T×T 矩阵。用户把手写注意力移入测试作为参考实现，初版掩码多用了两个下标且漏了 `~`；讲解二维掩码可直接广播、旧代码可由 Git 找回（用户选择保留注释）。87 个测试与 ruff 通过，已提交。 | `torch.compile`。 |
 | 2026-12-17 | `torch.compile` 因缺少 Triton 不可用，安装第三方包的尝试被拦截，按计划记录并跳过；讲解它只影响速度。用户询问阶段 5 的耗时与是否换到 5080，给出粗略估算、两台电脑结果不逐位相同但结论一致、可用 Remote-SSH 远程操作。推导 FLOPs：用户得出 Linear 为 6·C_in·C_out（bias 只多 C_out 次加法）、N = 12LC² + VC；注意力项起初把点积长度当成 T、得到整个序列的 CT²，纠正为每个 token 12LTC；占比与 MFU 的单位算错，纠正为 13% 与 41%。`flops_per_token` 公式正确，函数名写成 `float_per_token`，测试中又一次把类 `GPTConfig` 当实例传入，助手改正。89 个测试与 ruff 通过，已提交。 | MFU 写入日志、micro batch 与显存。 |
+| 2026-12-17 | 用户问 MFU 在哪一步计算，讲解它依赖停表后的 tokens/s，而每 token 的计算量可在循环前算一次。实现正确；助手把与函数名几乎相同的变量 `flops_per_tokens` 改为 `token_flops`、`token_per_sec` 改为复数，并补上 `0 < mfu < 1` 的断言。89 个测试与 ruff 通过，已提交。 | micro batch 与激活显存。 |

@@ -88,6 +88,7 @@ def test_train_reduces_loss_and_logs_each_step():
             train_config.max_steps,
         )
         assert record["tokens_per_sec"] > 0
+        assert 0 < record["mfu"] < 1
     assert [r["step"] for r in log if "val_loss" in r] == [9, 19, 24]
 
 
