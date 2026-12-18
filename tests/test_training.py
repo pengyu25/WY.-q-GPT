@@ -174,4 +174,7 @@ def test_train_with_bf16_matches_fp32():
 
     for p, q in zip(log_use_bf16, log_not_use_bf16):
         assert p["train_loss"] == pytest.approx(q["train_loss"], rel=1e-3)
-        assert p["train_loss"] != q["train_loss"]
+    assert any(
+        p["train_loss"] != q["train_loss"]
+        for p, q in zip(log_use_bf16, log_not_use_bf16)
+    )

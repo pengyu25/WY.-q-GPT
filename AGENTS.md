@@ -136,7 +136,8 @@
 - **阶段 4 ④ 已全部完成**：干净工作区（`4e48ea9`）重跑的 `experiments/shakespeare-fp32` 与首次运行的 500 条日志完全相同，已写入 `README.md` 结果表。
 - **阶段 4 ⑤ 吞吐量基准**：`train` 每步记录 `tokens_per_sec`（B×T×`accum_steps` ÷ 耗时，不含评估；停表前的 `grad_norm.item()` 会等待 GPU，无需 `synchronize()`）。6 层模型、B=16、T=256、fp32：第 1 步约 8,000（预热），之后中位数约 **2.7 万 tokens/s**（每步约 151 ms）；评估一次约 0.45 秒。
 - **阶段 4 ⑤ bf16 混合精度已完成**：`TrainConfig.use_bf16`（默认关闭以保留 fp32 基线），`train` 在循环外创建 `torch.autocast(device, dtype=torch.bfloat16, enabled=...)`，只包住前向与评估；反向沿用前向记录的格式，参数、梯度与优化器状态保持 fp32。`scripts/train.py` 加 `--bf16`。实测 6 层模型 B=16、T=256：fp32 每步 151 ms、2.7 万 tokens/s、显存峰值 4.12 GiB；bf16 每步 84 ms、**4.9 万 tokens/s**（1.8 倍）、3.24 GiB，第 44 步损失 7.7770 两者相同到 4 位小数。新测试比较 5 步的 fp32 与 bf16：损失相对差约 3e-5（25 步时累积到 4.7e-4，故取 5 步），每步都不完全相等，参数仍为 fp32。已验证：关闭 autocast、两边都开启、把模型整体转为 bf16 时测试失败；换成 fp16 时发现不了。共 87 个测试。
-- **下一项**：用 `--bf16` 在干净工作区重跑莎士比亚并写入结果表；然后 ⑤ SDPA（`F.scaled_dot_product_attention` 替换手写注意力）。
+- **bf16 莎士比亚 500 步**：`experiments/shakespeare-bf16`，验证损失 5.22（fp32 为 5.20），各评估点相差不超过 0.05；训练损失第 0 步相差 5e-5，之后逐步分开（平均差 0.015）；吞吐量中位数 4.97 万 tokens/s；289 步触发裁剪（fp32 为 287）。运行时只有测试文件未提交，训练代码与 `1f20300` 相同。已写入 README。
+- **下一项**：⑤ SDPA，用 `F.scaled_dot_product_attention` 替换手写的注意力计算，测速度与显存。
 
 ## 进度记录
 
