@@ -4,10 +4,13 @@ import numpy as np
 import pytest
 import torch
 
+from gpt.checkpoint import load_checkpoint, save_checkpoint
 from gpt.data import TokenLoader
 from gpt.model import GPT, GPTConfig
 from gpt.optim import build_optimizer, learning_rate_at
 from gpt.train import TrainConfig, evaluate, train
+
+DETERMINISTIC_KEYS = ("step", "lr", "train_loss", "grad_norm", "val_loss")
 
 
 def test_gradient_accumulation_matches_large_batch():
@@ -52,9 +55,9 @@ def test_evaluate_averages_all_batches():
     assert model.training
 
 
-def make_model_and_tokens():
+def make_model_and_tokens(seed: int):
     """固定种子创建小模型，以及周期为 16 的 token 流"""
-    torch.manual_seed(0)
+    torch.manual_seed(seed)
     model = GPT(GPTConfig(vocab_size=50, block_size=8, n_layer=1, n_head=2, n_embd=16))
     # np.random.default_rng(0): 创建一个种子为 0 的随机数生成器
     # .integers(0, 50, 16): 生成 16 个 0 到 49 的整数
@@ -81,7 +84,7 @@ def test_train_reduces_loss_and_logs_each_step():
         max_lr=1e-2,
         eval_interval=10,
     )
-    model, tokens = make_model_and_tokens()
+    model, tokens = make_model_and_tokens(0)
     train_tokens = tokens[65:]
     val_tokens = tokens[:65]
     log = run_train(model, train_tokens, val_tokens, train_config)
@@ -114,7 +117,7 @@ def test_train_applies_lr_and_clipping():
         weight_decay=0.0,
         max_grad_norm=0.1,
     )
-    model, tokens = make_model_and_tokens()
+    model, tokens = make_model_and_tokens(0)
     # 优化器是原地修改，所以必须使用.clone()
     before = [p.detach().clone() for p in model.parameters()]
 
@@ -133,7 +136,7 @@ def test_train_applies_lr_and_clipping():
 
 def test_train_accumulates_and_clears_gradients():
     """测试梯度累积和清零"""
-    model, tokens = make_model_and_tokens()
+    model, tokens = make_model_and_tokens(0)
 
     x, y = TokenLoader(tokens, 2, 8).next_batch()
     _, loss = model(x, y)
@@ -153,7 +156,7 @@ def test_train_accumulates_and_clears_gradients():
 
 
 def test_train_with_bf16_matches_fp32():
-    model, tokens = make_model_and_tokens()
+    model, tokens = make_model_and_tokens(0)
     config = TrainConfig(
         batch_size=2,
         seq_len=8,
@@ -168,7 +171,7 @@ def test_train_with_bf16_matches_fp32():
     for p in model.parameters():
         assert p.dtype == torch.float32
 
-    model, tokens = make_model_and_tokens()
+    model, tokens = make_model_and_tokens(0)
     config = TrainConfig(
         batch_size=2,
         seq_len=8,
@@ -189,3 +192,48 @@ def test_train_with_bf16_matches_fp32():
         p["train_loss"] != q["train_loss"]
         for p, q in zip(log_use_bf16, log_not_use_bf16)
     )
+
+
+def deterministic_part(log):
+    """只保留与计时无关的字段，用于比较两次训练"""
+    return [{k: r[k] for k in DETERMINISTIC_KEYS if k in r} for r in log]
+
+
+def test_resume_matches_continuous_training(tmp_path):
+    path = tmp_path / "checkpoint.pt"
+    # 周期为 16 的流里，每个 batch（2 × 8 = 16 个 token）内容都相同，
+    # 不恢复 loader 位置也发现不了；这里改用不重复的随机 token
+    tokens = np.random.default_rng(0).integers(0, 50, 640).astype(np.uint16)
+    model_a, _ = make_model_and_tokens(0)
+    config = TrainConfig(
+        batch_size=2,
+        seq_len=8,
+        accum_steps=2,
+        max_steps=10,
+        warmup_steps=3,
+        max_lr=1e-2,
+        eval_interval=5,
+    )
+    log_a = run_train(model_a, tokens, tokens, config)
+
+    model_b, _ = make_model_and_tokens(0)
+    optimizer_b = build_optimizer(model_b, config.max_lr, config.weight_decay)
+    loader_b = TokenLoader(tokens, config.batch_size, config.seq_len)
+    log_b = []
+    for record in train(model_b, optimizer_b, loader_b, tokens, config, "cpu"):
+        log_b.append(record)
+        if record["step"] == 4:
+            save_checkpoint(
+                path, model_b, optimizer_b, loader_b, 5, model_b.config, config
+            )
+            break
+
+    model_c, _ = make_model_and_tokens(1)
+    optimizer_c = build_optimizer(model_c, config.max_lr, config.weight_decay)
+    loader_c = TokenLoader(tokens, config.batch_size, config.seq_len)
+    next_step = load_checkpoint(path, model_c, optimizer_c, loader_c, "cpu")
+    log_c = list(
+        train(model_c, optimizer_c, loader_c, tokens, config, "cpu", next_step)
+    )
+
+    assert deterministic_part(log_a) == deterministic_part(log_b + log_c)

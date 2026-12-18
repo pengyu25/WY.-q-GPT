@@ -145,7 +145,8 @@
 - **124M micro batch 已选定**：`scripts/benchmark_batch.py` 一次测多个 B（bf16、T=1024、每组 15 步取后 10 步中位数，某步超过 2 秒即判为超出显存）。结果：B=1 1.15 万 tokens/s、2.59 GiB；B=2 1.54 万、3.43 GiB；**B=4 1.73 万、MFU 46%、5.23 GiB**；B=6 因 7.02 GiB 超过空闲的 6.88 GiB（显卡共 7.93 GiB，系统占约 1 GiB）被挪到内存，反而降到 1.23 万；B=8 超出显存。选定 **B=4、accum_steps=128**，每次更新 2¹⁹ = 524,288 个 token，约 30 秒；10 亿 token 约 16 小时。每行激活约 0.84 GiB，其中 fp32 logits 约 0.19 GiB。
 - **日志新增 `elapsed_sec`**：从训练开始到该步结束的总时长（含评估），与只计训练部分的 `tokens_per_sec` 互补。
 - **`train` 改为由调用方持有优化器与 loader**：签名为 `train(model, optimizer, loader, val_tokens, config, device, start_step=0)`，循环 `range(start_step, max_steps)`，loader 形状与配置不一致时抛出 `ValueError`。lr 由 `learning_rate_at(step)` 计算，无需保存。测试新增辅助函数 `run_train`；两个脚本在 `model.to(device)` 之后创建优化器与 loader。改动前后 60 步 bf16 训练逐位相同。
-- **下一项**：⑥ `save_checkpoint` 与 `load_checkpoint`（模型、优化器、loader 位置、已完成步数、两份配置），续训测试要求中断续训与连续训练的日志完全相同。
+- **阶段 4 ⑥ checkpoint 函数已完成**：`src/gpt/checkpoint.py` 的 `save_checkpoint` 保存模型、优化器（含 m、v 与每个参数的步数）、`loader_position`、`next_step` 与用 `asdict` 转成字典的两份配置；`load_checkpoint` 用 `map_location` 恢复到传入对象并返回 `next_step`。配置须转成字典，否则 PyTorch 2.6 起默认的 `weights_only=True` 会拒绝加载自定义类（pickle 加载自定义对象可执行任意代码），不改用 `weights_only=False`。续训测试：连续 10 步与"5 步、保存、换种子新建、加载、再 5 步"的确定字段完全相等；用非周期的随机 token，否则不恢复 loader 位置也测不出。已验证不恢复模型、优化器、位置，以及 `next_step` 多加 1 时均失败。不恢复优化器时续训第 2 步起损失即分开。共 90 个测试。
+- **下一项**：在 `scripts/train.py` 中定期保存 checkpoint 并支持 `--resume`，在 GPU 上验收中断续训后损失曲线与连续训练重合；之后阶段 4 验收、打 `stage-4` 标签。
 
 ## 进度记录
 
@@ -211,3 +212,4 @@
 | 2026-12-17 | 用户问 MFU 在哪一步计算，讲解它依赖停表后的 tokens/s，而每 token 的计算量可在循环前算一次。实现正确；助手把与函数名几乎相同的变量 `flops_per_tokens` 改为 `token_flops`、`token_per_sec` 改为复数，并补上 `0 < mfu < 1` 的断言。89 个测试与 ruff 通过，已提交。 | micro batch 与激活显存。 |
 | 2026-12-18 | 用户估算每行激活约 0.835 GiB、不留余量时 B 最大 7、凑 2¹⁹ 需 accum 128，全部正确；讲解留余量的原因（实测空闲仅 6.88 GiB）与 B 取 2 的幂才能整除 2¹⁹。讲解基准脚本一次跑完的注意事项、`del` 与 `empty_cache` 的分工、优化器随生成器释放。用户的基准脚本有参数名、括号位置、未传 B 与 T、读取不存在的键等问题，按用户要求由助手改好并实测，选定 B=4。用户在日志里加入每步耗时，建议改为含评估的总时长 `elapsed_sec`；助手补上递增断言。89 个测试与 ruff 通过，已提交。 | checkpoint 与续训。 |
 | 2026-12-18 | checkpoint 前置：用户列出需保存模型参数、m、v、步数与 loader 位置，讲解 lr 可由步数算出无需保存、还需保存配置；讲解不保存优化器会使偏差修正重新开始、不保存位置会从数据开头重读。选定做法 B，由脚本持有优化器与 loader，利用生成器在 yield 处暂停来保存。用户修改 `train` 与测试，助手修改基准脚本；89 个测试与 ruff 通过，60 步训练与改动前逐位相同，已提交。 | `save_checkpoint`/`load_checkpoint` 与续训测试。 |
+| 2026-12-18 | checkpoint：讲解保存 `next_step` 而非已完成步数、`map_location`、`tmp_path`，以及中断时不应改小 `max_steps`（它决定学习率曲线）而应在第 4 步后 `break`。用户的初版直接保存配置对象被 `weights_only` 拒绝，讲解 pickle 的安全风险与用 `asdict` 只存基本数据；`train_config` 误存为模型配置；整条日志比较会受计时字段影响，改为只比较确定字段。助手发现周期为 16 的数据使不恢复 loader 位置也能通过，改用随机 token。90 个测试与 ruff 通过，4 种故意改错均被发现，已提交。 | 训练脚本支持保存与续训，GPU 上验收。 |
