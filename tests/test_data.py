@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from gpt.data import ENCODING, TokenLoader, tokenize_document
+from gpt.data import ENCODING, TokenLoader, iter_shards, tokenize_document
 
 
 def test_tokenize_document_round_trip():
@@ -58,3 +58,51 @@ def test_token_loader_rejects_short_stream():
     with pytest.raises(ValueError):
         TokenLoader(tokens1, batch_size=2, seq_len=3)
     TokenLoader(tokens2, batch_size=2, seq_len=3)
+
+
+def test_iter_shards_splits_across_documents():
+    documents = [
+        np.arange(0, 3, dtype=np.uint16),
+        np.arange(3, 7, dtype=np.uint16),
+        np.arange(7, 9, dtype=np.uint16),
+        np.arange(9, 14, dtype=np.uint16),
+    ]
+
+    shards = list(iter_shards(documents, shard_size=5))
+
+    assert len(shards) == 3
+    np.testing.assert_array_equal(shards[0], np.arange(0, 5, dtype=np.uint16))
+    np.testing.assert_array_equal(shards[1], np.arange(5, 10, dtype=np.uint16))
+    np.testing.assert_array_equal(shards[2], np.arange(10, 14, dtype=np.uint16))
+
+
+def test_iter_shards_exact_multiple_has_no_empty_tail():
+    documents = [
+        np.arange(0, 3, dtype=np.uint16),
+        np.arange(3, 7, dtype=np.uint16),
+        np.arange(7, 9, dtype=np.uint16),
+        np.arange(9, 10, dtype=np.uint16),
+    ]
+
+    shards = list(iter_shards(documents, shard_size=5))
+    assert len(shards) == 2
+    np.testing.assert_array_equal(shards[0], np.arange(0, 5, dtype=np.uint16))
+    np.testing.assert_array_equal(shards[1], np.arange(5, 10, dtype=np.uint16))
+
+
+def test_iter_shards_long_document_spans_several_shards():
+    documents = [np.arange(0, 12, dtype=np.uint16)]
+
+    shards = list(iter_shards(documents, 5))
+
+    assert len(shards) == 3
+    np.testing.assert_array_equal(shards[0], np.arange(0, 5, dtype=np.uint16))
+    np.testing.assert_array_equal(shards[1], np.arange(5, 10, dtype=np.uint16))
+    np.testing.assert_array_equal(shards[2], np.arange(10, 12, dtype=np.uint16))
+
+
+def test_iter_shards_rejects_non_positive_size():
+    documents = [np.arange(0, 12, dtype=np.uint16)]
+
+    with pytest.raises(ValueError, match="shard_size"):
+        list(iter_shards(documents, shard_size=0))

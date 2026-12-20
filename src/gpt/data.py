@@ -1,3 +1,5 @@
+from collections.abc import Iterable, Iterator
+
 import numpy as np
 import tiktoken
 import torch
@@ -44,3 +46,32 @@ class TokenLoader:
         if self.tokens.size - self.position < batch_len:
             self.position = 0
         return x, y
+
+
+def iter_shards(
+    documents: Iterable[np.ndarray], shard_size: int
+) -> Iterator[np.ndarray]:
+    """把逐篇的 token 数组拼成连续的流，每满 shard_size 个 token 产出一个分片
+
+    最后不足 shard_size 的部分也作为一个（较短的）分片产出
+    """
+    if shard_size <= 0:
+        raise ValueError(f"shard_size 必须为正数，当前为 {shard_size}")
+    buffer = np.empty(shard_size, dtype=np.uint16)
+    filled = 0
+    for doc in documents:
+        pos = 0
+        while pos < len(doc):
+            remaining = len(doc) - pos
+            space = shard_size - filled
+            n = min(remaining, space)
+            buffer[filled : filled + n] = doc[pos : pos + n]
+            filled += n
+            pos += n
+            if filled == len(buffer):
+                yield buffer
+                # yield 后需要新建缓冲区
+                buffer = np.empty(shard_size, dtype=np.uint16)
+                filled = 0
+    if filled > 0:
+        yield buffer[:filled]
