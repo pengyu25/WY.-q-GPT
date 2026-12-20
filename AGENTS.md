@@ -94,7 +94,7 @@
 
 ## 当前进度
 
-- **当前阶段**：阶段 4。
+- **当前阶段**：阶段 5。
 - **已完成**：阶段 0 已验收并打 `stage-0` 标签（`a4d8527`）。环境为 torch 2.15.0+cu134、numpy 2.5.5、pytest 9.2.0；`tests/test_device.py` 验证 CPU 与 GPU 一致；`scripts/benchmark_matmul.py` 测得 float32 矩阵乘法约 9 TFLOPS，作为阶段 4 bf16 的对照基准。
 - **阶段 1 专题一（张量布局）已验收**：`tests/test_tensor_layout.py` 共 5 个测试，覆盖共享内存、view 的拆分与合并条件、expand 零步长、view 修改可见，以及用步长公式手动取值。项目已引入 ruff（`ruff format`、`ruff check`），提交前运行。
 - **阶段 1 专题二（标量自动求导引擎）已验收**：`src/gpt/fundamentals/scalar_autograd.py` 约 110 行，支持加、乘、幂、tanh、取负、减、除，可与普通数字混合运算（含 4 个反射方法），`backward()` 基于 DFS 拓扑排序。`tests/test_scalar_autograd.py` 共 11 个测试用例（含 parametrize），全部与 torch 对照叶子节点梯度。已验证：改用正序调用、删掉 tanh 的 `_backward` 时，相应测试都会失败。
@@ -148,7 +148,10 @@
 - **阶段 4 ⑥ checkpoint 函数已完成**：`src/gpt/checkpoint.py` 的 `save_checkpoint` 保存模型、优化器（含 m、v 与每个参数的步数）、`loader_position`、`next_step` 与用 `asdict` 转成字典的两份配置；`load_checkpoint` 用 `map_location` 恢复到传入对象并返回 `next_step`。配置须转成字典，否则 PyTorch 2.6 起默认的 `weights_only=True` 会拒绝加载自定义类（pickle 加载自定义对象可执行任意代码），不改用 `weights_only=False`。续训测试：连续 10 步与"5 步、保存、换种子新建、加载、再 5 步"的确定字段完全相等；用非周期的随机 token，否则不恢复 loader 位置也测不出。已验证不恢复模型、优化器、位置，以及 `next_step` 多加 1 时均失败。不恢复优化器时续训第 2 步起损失即分开。共 90 个测试。
 - **阶段 4 ⑥ 训练脚本支持保存与续训**：`scripts/train.py` 新增 `--checkpoint-interval`（默认 100）与 `--resume`。checkpoint 固定为 `<output-dir>/checkpoint.pt`，每隔若干步及最后一步保存，先写 `.tmp` 再 `replace` 改名保证磁盘上始终有完整文件；先写日志再保存。续训时 `load_checkpoint` 先核对两份配置（不一致抛出列明差异的 `ValueError`，缺键用 `get`），再恢复状态；`truncate_log` 删掉 `step >= next_step` 的旧记录后以追加模式继续。新增测试：配置不一致时报错且不改动传入的模型。GPU 验收（6 层、bf16、100 步、每 40 步保存，在第 40 步后中断再续训）：与连续训练的 100 条日志**逐位相同**，验证损失均为 6.2947（第 49 步）、5.7985（第 99 步）。已知局限：续训时 `elapsed_sec` 从 0 重新计时。共 91 个测试。
 - **阶段 4 已验收**：单 batch 过拟合到 0.039；莎士比亚训练曲线正常（验证损失 5.20 / bf16 5.22）；124M、B=4、T=1024 测得 1.73 万 tokens/s、MFU 46%；中断续训与连续训练逐位相同。`torch.compile` 因缺 Triton 跳过。"数据分片"尚未实现，移到阶段 5 的 FineWeb-Edu 数据准备中完成。
-- **下一项**：用户打 `stage-4` 标签，进入阶段 5：先讲交叉熵、困惑度与 BPB 的关系，再写 HellaSwag 评估并用 OpenAI 权重验证（约 0.29），然后准备分片的 FineWeb-Edu 数据。
+- **阶段 4 已打标签** `stage-4`。
+- **阶段 5 ① 交叉熵、困惑度与 BPB 已讲解**：损失单位为 nats/token，困惑度 = e^loss（等可能候选数，几何平均）；除以 ln 2 换成 bits（−log₂ p 是用模型概率编码时的码长，交叉熵是平均码长）；BPB = (loss / ln 2) × token 数 ÷ 原文 UTF-8 字节数，可在不同 tokenizer 之间比较。练习：损失 5.2 对应困惑度约 181；7.50 bits/token、3.08 字节/token 对应 BPB 约 2.43，优于 BPB 2.60 的字节级模型（用户初算 2.84，已纠正）。
+- **阶段 5 ② HellaSwag 数据与选项损失已完成**：`huggingface-hub` 与 `pyarrow` 为正式依赖；`src/gpt/hellaswag.py` 的 `load_hellaswag` 从固定版本（`218ec52`）的 `Rowan/hellaswag` 下载验证集 parquet（10,042 道题，label 为字符串）；`render_example` 把情景与 4 个选项（前加空格）拼成 (4, L) 的 tokens 与 mask，短行补 0；`ending_losses` 错开一位、`reduction="none"` 后用 mask 求每个选项的平均 token 损失（`logits[:, :-1]` 切片后不连续，须用 `reshape`）。随机基线 0.25，标准差约 0.0043；用平均而非总损失，因为总损失偏向短选项。助手用 OpenAI 权重预跑：acc 0.2858，**acc_norm 0.2955**。`tests/test_hellaswag.py` 4 个测试（形状与 label、mask 解码等于选项、与逐个选项单独前向对照、慢速的数据完整性），不错开、mask 错位、只求和、除以整行长度均被发现。共 95 个测试。
+- **下一项**：`scripts/eval_hellaswag.py` 加载 OpenAI 权重，复现 acc_norm ≈ 0.2955；然后准备分片的 FineWeb-Edu 数据（`sample/10BT`，14 个 parquet 文件）。
 
 ## 进度记录
 
@@ -216,3 +219,4 @@
 | 2026-12-18 | checkpoint 前置：用户列出需保存模型参数、m、v、步数与 loader 位置，讲解 lr 可由步数算出无需保存、还需保存配置；讲解不保存优化器会使偏差修正重新开始、不保存位置会从数据开头重读。选定做法 B，由脚本持有优化器与 loader，利用生成器在 yield 处暂停来保存。用户修改 `train` 与测试，助手修改基准脚本；89 个测试与 ruff 通过，60 步训练与改动前逐位相同，已提交。 | `save_checkpoint`/`load_checkpoint` 与续训测试。 |
 | 2026-12-18 | checkpoint：讲解保存 `next_step` 而非已完成步数、`map_location`、`tmp_path`，以及中断时不应改小 `max_steps`（它决定学习率曲线）而应在第 4 步后 `break`。用户的初版直接保存配置对象被 `weights_only` 拒绝，讲解 pickle 的安全风险与用 `asdict` 只存基本数据；`train_config` 误存为模型配置；整条日志比较会受计时字段影响，改为只比较确定字段。助手发现周期为 16 的数据使不恢复 loader 位置也能通过，改用随机 token。90 个测试与 ruff 通过，4 种故意改错均被发现，已提交。 | 训练脚本支持保存与续训，GPU 上验收。 |
 | 2026-12-18 | 带写配置不一致的测试，讲解 `dataclasses.replace`、`pytest.raises(match=...)`、用不同种子与参数快照检验"先检查再恢复"的顺序。带写训练脚本的保存与续训，讲解日志截断、先写临时文件再改名、续训时核对配置、`--resume` 用开关而非路径。脚本初版依次有 `out_dir` 拼写、`mkdir` 调用两次、`json.load` 与 `json.loads` 混淆、`write_text` 传入列表；修正后又因 `step + 1 % interval` 的运算符优先级只在最后一步保存。GPU 上中断续训与连续训练的 100 条日志逐位相同。91 个测试与 ruff 通过，已提交。阶段 4 验收。 | 打 `stage-4` 标签，进入阶段 5。 |
+| 2026-12-20 | 用户打 `stage-4` 标签，进入阶段 5。讲解困惑度、nats 与 bits、BPB 及其中字节数的含义，用户完成困惑度与 BPB 练习。讲解 HellaSwag 的形式、随机基线、平均损失与 mask（标记哪些位置的损失属于选项）。`render_example` 初版把列表直接赋给张量切片；`ending_losses` 一次写对，讲解 N、V 的取值与切片后须用 `reshape`。测试中依次遇到：小配置的 `block_size` 与 `vocab_size` 装不下真实 token、参考版本复用了 mask 与被测变量名、漏去掉批次维导致切出空张量、`assert` 套在 `assert_close` 外、`all(len(...))` 只检查非 0。助手按要求改了变量名、补了文档字符串。95 个测试与 ruff 通过，已提交 `dc0b354`。 | 用 OpenAI 权重复现 HellaSwag acc_norm 约 0.2955。 |
