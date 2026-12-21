@@ -75,3 +75,9 @@ def iter_shards(
                 filled = 0
     if filled > 0:
         yield buffer[:filled]
+
+
+def tokenize_documents(texts: list[str]) -> list[np.ndarray]:
+    """批量编码多篇文档，结果与逐篇调用 tokenize_document 相同"""
+    ids_list = ENCODING.encode_ordinary_batch(texts, num_threads=8)
+    return [np.array([ENCODING.eot_token, *ids], dtype=np.uint16) for ids in ids_list]

@@ -2,7 +2,13 @@ import numpy as np
 import pytest
 import torch
 
-from gpt.data import ENCODING, TokenLoader, iter_shards, tokenize_document
+from gpt.data import (
+    ENCODING,
+    TokenLoader,
+    iter_shards,
+    tokenize_document,
+    tokenize_documents,
+)
 
 
 def test_tokenize_document_round_trip():
@@ -106,3 +112,23 @@ def test_iter_shards_rejects_non_positive_size():
 
     with pytest.raises(ValueError, match="shard_size"):
         list(iter_shards(documents, shard_size=0))
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        ["Hello, 你好！\nsecond line 🚀"],
+        [
+            "starts pulling up roofing.",
+            "is using wrap to wrap a pair of skis.",
+            "is holding a cube.",
+            "falls.",
+        ],
+    ],
+)
+def test_tokenize_documents_matches_single(texts):
+    documents = tokenize_documents(texts)
+    expected = [tokenize_document(tx) for tx in texts]
+
+    assert [d.tolist() for d in documents] == [d.tolist() for d in expected]
+    assert all(d.dtype == np.uint16 for d in documents)
