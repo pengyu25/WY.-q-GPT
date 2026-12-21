@@ -4,6 +4,7 @@ import torch
 
 from gpt.data import (
     ENCODING,
+    ShardedTokenLoader,
     TokenLoader,
     iter_shards,
     tokenize_document,
@@ -132,3 +133,21 @@ def test_tokenize_documents_matches_single(texts):
 
     assert [d.tolist() for d in documents] == [d.tolist() for d in expected]
     assert all(d.dtype == np.uint16 for d in documents)
+
+
+def test_sharded_loader_advances_and_wraps(tmp_path):
+    path_0 = tmp_path / "train_000001.npy"
+    path_1 = tmp_path / "train_000002.npy"
+    paths = [path_0, path_1]
+    np.save(path_0, np.arange(13, dtype=np.uint16))
+    np.save(path_1, np.arange(100, 112, dtype=np.uint16))
+
+    loader = ShardedTokenLoader(paths, 2, 3)
+    starts = [loader.next_batch()[0][0, 0].item() for _ in range(5)]
+
+    assert starts == [0, 6, 100, 0, 6]
+
+
+def test_sharded_loader_rejects_empty_paths():
+    with pytest.raises(ValueError, match="paths"):
+        ShardedTokenLoader([], 2, 3)

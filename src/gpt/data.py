@@ -1,4 +1,5 @@
 from collections.abc import Iterable, Iterator
+from pathlib import Path
 
 import numpy as np
 import tiktoken
@@ -46,6 +47,30 @@ class TokenLoader:
         if self.tokens.size - self.position < batch_len:
             self.position = 0
         return x, y
+
+
+class ShardedTokenLoader:
+    """按顺序从多个分片文件中取 batch，内存中只保留当前分片，全部读完后回到第一个"""
+
+    def __init__(self, paths: list[Path], batch_size: int, seq_len: int) -> None:
+        if not paths:
+            raise ValueError(f"paths: {paths} 为空")
+        self.paths = paths
+        self.batch_size = batch_size
+        self.seq_len = seq_len
+        self._load_shard(0)
+
+    def next_batch(self) -> tuple[torch.Tensor, torch.Tensor]:
+        x, y = self.loader.next_batch()
+        if self.loader.position == 0:
+            index = (self.shard_index + 1) % len(self.paths)
+            self._load_shard(index)
+        return x, y
+
+    def _load_shard(self, index: int) -> None:
+        self.shard_index = index
+        tokens = np.load(self.paths[index])
+        self.loader = TokenLoader(tokens, self.batch_size, self.seq_len)
 
 
 def iter_shards(
