@@ -151,3 +151,24 @@ def test_sharded_loader_advances_and_wraps(tmp_path):
 def test_sharded_loader_rejects_empty_paths():
     with pytest.raises(ValueError, match="paths"):
         ShardedTokenLoader([], 2, 3)
+
+
+def test_sharded_loader_resumes_inside_second_shard(tmp_path):
+    path_0 = tmp_path / "train_000001.npy"
+    path_1 = tmp_path / "train_000002.npy"
+    paths = [path_0, path_1]
+    np.save(path_0, np.arange(13, dtype=np.uint16))
+    np.save(path_1, np.arange(100, 119, dtype=np.uint16))
+
+    loader_1 = ShardedTokenLoader(paths, 2, 3)
+    for _ in range(3):
+        loader_1.next_batch()
+    state = loader_1.state_dict()
+
+    loader_2 = ShardedTokenLoader(paths, 2, 3)
+    loader_2.load_state_dict(state)
+    starts = [loader_2.next_batch()[0][0, 0].item() for _ in range(3)]
+
+    assert state["shard_index"] == 1
+    assert state["position"] == 6
+    assert starts == [106, 112, 0]

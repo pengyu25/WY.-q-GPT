@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from gpt.data import TokenLoader
+from gpt.data import ShardedTokenLoader, TokenLoader
 from gpt.model import flops_per_token
 from gpt.optim import learning_rate_at
 
@@ -53,7 +53,7 @@ class TrainConfig:
 def train(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    loader: TokenLoader,
+    loader: TokenLoader | ShardedTokenLoader,
     val_tokens: np.ndarray,
     config: TrainConfig,
     device: str,

@@ -4,7 +4,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from gpt.data import TokenLoader
+from gpt.data import ShardedTokenLoader, TokenLoader
 from gpt.model import GPTConfig
 from gpt.train import TrainConfig
 
@@ -13,7 +13,7 @@ def save_checkpoint(
     path: Path,
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    loader: TokenLoader,
+    loader: TokenLoader | ShardedTokenLoader,
     next_step: int,
     model_config: GPTConfig,
     train_config: TrainConfig,
@@ -24,7 +24,7 @@ def save_checkpoint(
             "model": model.state_dict(),
             "optimizer": optimizer.state_dict(),
             "next_step": next_step,
-            "loader_position": loader.position,
+            "loader": loader.state_dict(),
             "model_config": asdict(model_config),
             "train_config": asdict(train_config),
         },
@@ -36,7 +36,7 @@ def load_checkpoint(
     path: Path,
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
-    loader: TokenLoader,
+    loader: TokenLoader | ShardedTokenLoader,
     device: str,
     model_config: GPTConfig,
     train_config: TrainConfig,
@@ -59,5 +59,5 @@ def load_checkpoint(
             raise ValueError(f"{name} 与 checkpoint 不一致：{changed}")
     model.load_state_dict(checkpoint["model"])
     optimizer.load_state_dict(checkpoint["optimizer"])
-    loader.position = checkpoint["loader_position"]
+    loader.load_state_dict(checkpoint["loader"])
     return checkpoint["next_step"]

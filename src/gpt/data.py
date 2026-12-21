@@ -48,6 +48,12 @@ class TokenLoader:
             self.position = 0
         return x, y
 
+    def state_dict(self) -> dict:
+        return {"position": self.position}
+
+    def load_state_dict(self, state_dict: dict) -> None:
+        self.position = state_dict["position"]
+
 
 class ShardedTokenLoader:
     """按顺序从多个分片文件中取 batch，内存中只保留当前分片，全部读完后回到第一个"""
@@ -71,6 +77,13 @@ class ShardedTokenLoader:
         self.shard_index = index
         tokens = np.load(self.paths[index])
         self.loader = TokenLoader(tokens, self.batch_size, self.seq_len)
+
+    def state_dict(self) -> dict:
+        return {"shard_index": self.shard_index, "position": self.loader.position}
+
+    def load_state_dict(self, state_dict: dict) -> None:
+        self._load_shard(state_dict["shard_index"])
+        self.loader.position = state_dict["position"]
 
 
 def iter_shards(
