@@ -1,0 +1,15 @@
+{
+  "model": {},
+  "train": {
+    "batch_size": 4,
+    "seq_len": 1024,
+    "accum_steps": 128,
+    "max_steps": 1907,
+    "warmup_steps": 100,
+    "max_lr": 6e-4,
+    "min_lr": 6e-5,
+    "eval_interval": 100,
+    "eval_tokens": 1000000,
+    "use_bf16": true
+  }
+}

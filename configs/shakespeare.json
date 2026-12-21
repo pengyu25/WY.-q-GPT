@@ -1,0 +1,4 @@
+{
+  "model": {"block_size": 256, "n_layer": 6, "n_head": 6, "n_embd": 384},
+  "train": {"use_bf16": true}
+}

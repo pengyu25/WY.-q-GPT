@@ -1,16 +1,16 @@
-"""小模型完整训练 Shakespeare"""
+"""按配置文件训练 GPT，支持从 checkpoint 续训"""
 
 import argparse
 import json
 import subprocess
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import numpy as np
 import torch
 
 from gpt.checkpoint import load_checkpoint, save_checkpoint
-from gpt.data import TokenLoader
+from gpt.data import ShardedTokenLoader
 from gpt.model import GPT, GPTConfig
 from gpt.optim import build_optimizer
 from gpt.train import TrainConfig, train
@@ -25,22 +25,24 @@ def truncate_log(log_path: Path, next_step: int) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-dir", type=Path, default=Path("data/shakespeare"))
+    parser.add_argument("--data-dir", type=Path, required=True)
     # 每次训练都应该存到不同的目录
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--max-steps", type=int, default=TrainConfig.max_steps)
+    parser.add_argument(
+        "--max-steps", type=int, default=None, help="覆盖配置中的训练步数"
+    )
     parser.add_argument("--seed", type=int, default=0)
-    # action="store_true" 表示命令行写了 --bf16 就是 True，不写就是 False，后面不用跟值
-    parser.add_argument("--bf16", action="store_true")
     parser.add_argument(
         "--checkpoint-interval",
         type=int,
         default=100,
         help="每隔几步保存一次 checkpoint",
     )
+    # action="store_true" 表示命令行写了 --resume 就是 True，不写就是 False，后面不用跟值
     parser.add_argument(
         "--resume", action="store_true", help="从输出目录中的 checkpoint 续训"
     )
+    parser.add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
 
     config_path = args.output_dir / "config.json"
@@ -48,16 +50,24 @@ def main() -> None:
     checkpoint_path = args.output_dir / "checkpoint.pt"
 
     torch.manual_seed(args.seed)
-    train_config = TrainConfig(max_steps=args.max_steps, use_bf16=args.bf16)
-    model_config = GPTConfig(block_size=256, n_layer=6, n_head=6, n_embd=384)
+    config = json.loads(args.config.read_text(encoding="utf-8"))
+    train_config = TrainConfig(**config["train"])
+    if args.max_steps is not None:
+        train_config = replace(train_config, max_steps=args.max_steps)
+    model_config = GPTConfig(**config["model"])
     device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    train_tokens = np.load(args.data_dir / "train.npy")
-    val_tokens = np.load(args.data_dir / "val.npy")
+    # train*.npy 能同时匹配 train.npy 和 train_000001.npy
+    # glob 返回所有匹配的路径，由于不保证顺序所以使用 sorted 同时变为列表
+    train_paths = sorted(args.data_dir.glob("train*.npy"))
+    val_paths = sorted(args.data_dir.glob("val*.npy"))
+    val_tokens = np.load(val_paths[0])[: train_config.eval_tokens]
 
     model = GPT(model_config).to(device)
     optimizer = build_optimizer(model, train_config.max_lr, train_config.weight_decay)
-    loader = TokenLoader(train_tokens, train_config.batch_size, train_config.seq_len)
+    loader = ShardedTokenLoader(
+        train_paths, train_config.batch_size, train_config.seq_len
+    )
 
     if args.resume:
         start_step = load_checkpoint(
