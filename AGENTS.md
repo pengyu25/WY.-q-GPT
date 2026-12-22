@@ -160,7 +160,8 @@
 - **阶段 5 ④ HellaSwag 评估已移入库**：`src/gpt/hellaswag.py` 的 `evaluate_hellaswag(model, examples, device)` 逐题评估并返回 `{"acc", "acc_norm"}`，开头 `eval()`、结束恢复 `train()`，不移动模型（由调用方负责设备）；题目由调用方读一次后传入。`scripts/eval_hellaswag.py` 改为调用它，重跑结果与之前逐位相同（acc 0.2858、acc_norm 0.2955，198.5 秒）。测试利用随机初始化模型每个 token 的损失都约为 11：按总损失必选最短的选项（第 3 个），按平均损失的选择无法手算，先用 `ending_losses` 求出再设 label；两种预测写反、不转 int、分母错、不恢复训练模式均被发现。共 105 个测试。
 - **阶段 5 正式数据已生成**：`data/fineweb_edu` 共 15 个分片（`val_000000` 与 `train_000001`～`train_000014`），每个 1 亿 token，共 15 亿；`meta.json` 已写出。
 - **阶段 5 ④ 训练中定期评估 HellaSwag**：`TrainConfig.hellaswag_interval`（默认 0 表示不评估），训练脚本在 `yield` 之后、写日志之前判断 `interval > 0 and ((step + 1) % interval == 0 or is_last_step)`，在 bf16 autocast 下调用 `evaluate_hellaswag`，结果记为 `hellaswag_acc`、`hellaswag_acc_norm`；题目只在需要时读取一次。`configs/gpt2-124m.json` 设为 250（约 8 次，每次约 3 分钟）。评估耗时计入下一步的 `elapsed_sec`；续训时 `truncate_log` 会删掉旧记录，不会重复。验收：间隔为 0 时莎士比亚 500 步与 `shakespeare-check` 逐位相同；临时配置（间隔 1000、`--max-steps 2`）只在最后一步评估，acc_norm 0.2536、acc 0.26，均接近随机。HellaSwag 最长一题 166 个 token。
-- **下一项**：训练中定期生成样例（固定开头与独立的 `torch.Generator`），写入日志；然后用 124M 配置在 `fineweb_edu` 上短时间试跑，再实测 5080 并确定预算。
+- **阶段 5 ④ 生成样例函数已完成**：`src/gpt/samples.py` 的 `generate_samples(model, prompt, num_samples, max_new_tokens, device, seed=42, top_k=50)` 在 prompt 前加结束符（表示新文档开头），复制成 `num_samples` 行一起生成，用固定种子的独立 `torch.Generator`（不同步数可比较、不消耗全局随机数），结束后恢复训练模式，去掉结束符后逐行解码。测试 prompt 用 GPT-2 演示句 "Hello, I'm a language model,"。3 个测试（以 prompt 开头且个数正确、同种子可复现、恢复训练模式），不用 generator、不恢复训练模式、不去掉结束符、只生成一行、不加结束符均被发现。共 108 个测试。
+- **下一项**：训练脚本定期调用 `generate_samples`（`sample_interval`）并写入日志；可选让续训时 `elapsed_sec` 累计；然后用 124M 配置在 `fineweb_edu` 上短时间试跑，再实测 5080 并确定预算。
 
 ## 进度记录
 
@@ -237,3 +238,4 @@
 | 2026-12-21 | 训练脚本重构：讲解 `glob`、`**` 展开配置、`json.load` 与 `json.loads`、`eval_tokens` 为何属于配置。初版对路径而非数组做切片，`--max-steps` 默认值仍为 500 而会悄悄覆盖配置，124M 配置误为莎士比亚的副本，均已改正。验收时助手起初选错对照（`shakespeare-bf16` 早于 SDPA），改与重构前脚本对比，500 步逐位相同；讲解重构须逐位相同而不能只看损失接近。104 个测试与 ruff 通过，已提交。 | 训练中定期评估 HellaSwag 与生成样例。 |
 | 2026-12-21 | HellaSwag 评估移入库函数：用户正确推出随机模型按总损失必选最短选项、acc 为 1/2，并指出 acc_norm 不能手算（补充：结果是确定的，只是 4 个平均损失相差极小）。函数初版在内部移动模型、`no_grad` 写了两次；测试初版漏掉恢复训练模式的断言，该改错测不出，补上后 4 种改错均被发现。讲解 `{**dict, key: value}` 复制并覆盖。105 个测试与 ruff 通过，已提交。 | 训练中定期评估 HellaSwag 与生成样例。 |
 | 2026-12-21 | 训练中定期评估 HellaSwag：用户正确回答评估耗时计入下一步、续训不会重复记录。初版判断条件漏掉 `== 0`（会在非整倍数的每一步评估），且间隔为 0 时 `% 0` 报错；讲解 `and` 短路与括号的必要性。助手生成临时配置并确认最长题目不超过 `block_size`，两项验收通过。正式数据已生成。105 个测试与 ruff 通过，已提交。 | 训练中定期生成样例。 |
+| 2026-12-22 | 生成样例：讲解固定种子独立 Generator 的两个作用、开头加结束符的含义、多行一起生成更快但具体 token 与循环生成不同。`generate_samples` 初版对列表调用 `.repeat`、输出多写一个下标、`decode` 传入二维列表，均已改正。用户列出阶段 5 剩余内容的问题已答复。助手修掉测试中的 ruff 问题并合并重复调用。108 个测试与 ruff 通过，已提交。 | 训练脚本定期生成样例，124M 试跑。 |
