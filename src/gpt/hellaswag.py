@@ -4,6 +4,7 @@ import pyarrow.parquet as pq
 import torch
 import torch.nn.functional as F
 from huggingface_hub import hf_hub_download
+from torch import nn
 
 from gpt.data import ENCODING
 
@@ -61,3 +62,32 @@ def ending_losses(
     ).view(targets.shape)  # (4, L-1)
     losses_masked = (losses * target_mask).sum(dim=1)
     return losses_masked / target_mask.sum(dim=1)
+
+
+@torch.no_grad()
+def evaluate_hellaswag(
+    model: nn.Module, examples: list[dict], device: str
+) -> dict[str, float]:
+    """逐题评估，返回 {"acc": ..., "acc_norm": ...}，结束后恢复训练模式"""
+    model.eval()
+    correct_norm = 0
+    correct_sum = 0
+    for ex in examples:
+        # 逐题 render_example
+        tokens, mask, label = render_example(ex)
+        tokens, mask = tokens.to(device), mask.to(device)
+        logits, _ = model(tokens)
+        losses = ending_losses(logits, tokens, mask)
+        ending_lens = mask.sum(dim=1)  # (4,) 每个选项的 token 数
+        pred_norm = losses.argmin().item()  # 按平均损失选，对应 acc_norm
+        pred_sum = (losses * ending_lens).argmin().item()  # 按总损失选，对应 acc
+        # 两种预测分别和 label 比较，累加正确数
+        if pred_norm == label:
+            correct_norm += 1
+        if pred_sum == label:
+            correct_sum += 1
+    num_examples = len(examples)
+    acc_norm = correct_norm / num_examples
+    acc = correct_sum / num_examples
+    model.train()
+    return {"acc": acc, "acc_norm": acc_norm}

@@ -5,7 +5,12 @@ import torch
 import torch.nn.functional as F
 
 from gpt.data import ENCODING
-from gpt.hellaswag import ending_losses, load_hellaswag, render_example
+from gpt.hellaswag import (
+    ending_losses,
+    evaluate_hellaswag,
+    load_hellaswag,
+    render_example,
+)
 from gpt.model import GPT, GPTConfig
 
 EXAMPLE = {
@@ -89,3 +94,29 @@ def test_load_hellaswag():
     assert len(examples) == 10042
     assert all(len(ex["endings"]) == 4 for ex in examples)
     assert all(ex["label"] in {"0", "1", "2", "3"} for ex in examples)
+
+
+def test_evaluate_hellaswag_counts_correct_predictions():
+    torch.manual_seed(0)
+    config = GPTConfig(block_size=32, n_layer=2, n_head=2, n_embd=16, vocab_size=50257)
+    model = GPT(config)
+    model.eval()
+    example_1 = {**EXAMPLE, "label": "3"}
+    example_2 = {**EXAMPLE, "label": "0"}
+    examples_1 = [example_1, example_2]
+
+    tokens, mask, _ = render_example(EXAMPLE)
+    logits, _ = model(tokens)
+    losses = ending_losses(logits, tokens, mask)
+    p = losses.argmin().item()
+
+    example_3 = {**EXAMPLE, "label": str(p)}
+    example_4 = {**EXAMPLE, "label": str((p + 1) % 4)}
+    examples_2 = [example_3, example_4]
+
+    res_1 = evaluate_hellaswag(model, examples_1, "cpu")
+    res_2 = evaluate_hellaswag(model, examples_2, "cpu")
+
+    assert res_1["acc"] == 0.5
+    assert res_2["acc_norm"] == 0.5
+    assert model.training
