@@ -11,6 +11,7 @@ import torch
 
 from gpt.checkpoint import load_checkpoint, save_checkpoint
 from gpt.data import ShardedTokenLoader
+from gpt.hellaswag import evaluate_hellaswag, load_hellaswag
 from gpt.model import GPT, GPTConfig
 from gpt.optim import build_optimizer
 from gpt.train import TrainConfig, train
@@ -56,6 +57,9 @@ def main() -> None:
         train_config = replace(train_config, max_steps=args.max_steps)
     model_config = GPTConfig(**config["model"])
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    autocast = torch.autocast(
+        device, dtype=torch.bfloat16, enabled=train_config.use_bf16
+    )
 
     # train*.npy 能同时匹配 train.npy 和 train_000001.npy
     # glob 返回所有匹配的路径，由于不保证顺序所以使用 sorted 同时变为列表
@@ -104,6 +108,7 @@ def main() -> None:
         start_step = 0
         log_mode = "w"
 
+    examples = load_hellaswag() if train_config.hellaswag_interval > 0 else []
     with open(log_path, log_mode, encoding="utf-8") as f:
         for record in train(
             model,
@@ -114,13 +119,20 @@ def main() -> None:
             device,
             start_step=start_step,
         ):
+            step = record["step"]
+            is_last_step = step == train_config.max_steps - 1
+            # 定期 hellaswag 评估
+            interval = train_config.hellaswag_interval
+            if interval > 0 and ((step + 1) % interval == 0 or is_last_step):
+                with autocast:
+                    res = evaluate_hellaswag(model, examples, device)
+                record["hellaswag_acc"] = res["acc"]
+                record["hellaswag_acc_norm"] = res["acc_norm"]
             f.write(json.dumps(record) + "\n")  # 每一步一行
             f.flush()  # 立刻写入磁盘
             if "val_loss" in record:
                 print(record)
 
-            step = record["step"]
-            is_last_step = step == train_config.max_steps - 1
             if (step + 1) % args.checkpoint_interval == 0 or is_last_step:
                 tmp_path = checkpoint_path.with_suffix(".tmp")
                 save_checkpoint(

@@ -46,6 +46,7 @@ class TrainConfig:
     max_grad_norm: float = 1.0
     eval_interval: int = 50  # 每隔几步评估一次
     eval_tokens: int | None = None  # 只用验证集的前多少个 token，None 表示全部
+    hellaswag_interval: int = 0  # 每隔几步评估一次 HellaSwag，0 表示不评估
     use_bf16: bool = False
     # 计算 MFU 用的峰值算力；默认值为 RTX 5060 Laptop 实测的 bf16 矩阵乘法速度
     peak_flops: float = 32e12
