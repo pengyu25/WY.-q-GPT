@@ -14,14 +14,24 @@ from gpt.data import ShardedTokenLoader
 from gpt.hellaswag import evaluate_hellaswag, load_hellaswag
 from gpt.model import GPT, GPTConfig
 from gpt.optim import build_optimizer
+from gpt.samples import generate_samples
 from gpt.train import TrainConfig, train
 
+SAMPLE_PROMPT = "Hello, I'm a language model,"
+SAMPLE_COUNT = 4
+SAMPLE_NEW_TOKENS = 32
 
-def truncate_log(log_path: Path, next_step: int) -> None:
-    """删掉 step >= next_step 的记录，这些步续训时会重新训练"""
+
+def truncate_log(log_path: Path, next_step: int) -> float:
+    """删掉 step >= next_step 的记录，这些步续训时会重新训练
+
+    返回保留下来的最后一条记录的 elapsed_sec，没有记录时返回 0.0
+    """
     lines = log_path.read_text(encoding="utf-8").splitlines()
     kept = [line for line in lines if json.loads(line)["step"] < next_step]
+    elapsed_offset = json.loads(kept[-1])["elapsed_sec"] if kept else 0.0
     log_path.write_text("".join(line + "\n" for line in kept), encoding="utf-8")
+    return elapsed_offset
 
 
 def main() -> None:
@@ -83,9 +93,12 @@ def main() -> None:
             model_config,
             train_config,
         )
-        truncate_log(log_path, start_step)  # 删掉 start_step 之后的旧记录
+        elapsed_offset = truncate_log(
+            log_path, start_step
+        )  # 删掉 start_step 之后的旧记录，返回时间偏移
         log_mode = "a"
     else:
+        elapsed_offset = 0.0
         args.output_dir.mkdir(parents=True)
         # 拿到当前的 Git commit
         # capture_output 接收输出，text 转成字符串，check 命令失败时报错，.strip() 去掉末尾的换行
@@ -119,15 +132,25 @@ def main() -> None:
             device,
             start_step=start_step,
         ):
+            record["elapsed_sec"] += elapsed_offset
             step = record["step"]
             is_last_step = step == train_config.max_steps - 1
             # 定期 hellaswag 评估
-            interval = train_config.hellaswag_interval
-            if interval > 0 and ((step + 1) % interval == 0 or is_last_step):
+            h_interval = train_config.hellaswag_interval
+            s_interval = train_config.sample_interval
+            if h_interval > 0 and ((step + 1) % h_interval == 0 or is_last_step):
                 with autocast:
                     res = evaluate_hellaswag(model, examples, device)
                 record["hellaswag_acc"] = res["acc"]
                 record["hellaswag_acc_norm"] = res["acc_norm"]
+            if s_interval > 0 and ((step + 1) % s_interval == 0 or is_last_step):
+                with autocast:
+                    samples = generate_samples(
+                        model, SAMPLE_PROMPT, SAMPLE_COUNT, SAMPLE_NEW_TOKENS, device
+                    )
+                for text in samples:
+                    print(f"  {text!r}")
+                record["samples"] = samples
             f.write(json.dumps(record) + "\n")  # 每一步一行
             f.flush()  # 立刻写入磁盘
             if "val_loss" in record:

@@ -161,7 +161,8 @@
 - **阶段 5 正式数据已生成**：`data/fineweb_edu` 共 15 个分片（`val_000000` 与 `train_000001`～`train_000014`），每个 1 亿 token，共 15 亿；`meta.json` 已写出。
 - **阶段 5 ④ 训练中定期评估 HellaSwag**：`TrainConfig.hellaswag_interval`（默认 0 表示不评估），训练脚本在 `yield` 之后、写日志之前判断 `interval > 0 and ((step + 1) % interval == 0 or is_last_step)`，在 bf16 autocast 下调用 `evaluate_hellaswag`，结果记为 `hellaswag_acc`、`hellaswag_acc_norm`；题目只在需要时读取一次。`configs/gpt2-124m.json` 设为 250（约 8 次，每次约 3 分钟）。评估耗时计入下一步的 `elapsed_sec`；续训时 `truncate_log` 会删掉旧记录，不会重复。验收：间隔为 0 时莎士比亚 500 步与 `shakespeare-check` 逐位相同；临时配置（间隔 1000、`--max-steps 2`）只在最后一步评估，acc_norm 0.2536、acc 0.26，均接近随机。HellaSwag 最长一题 166 个 token。
 - **阶段 5 ④ 生成样例函数已完成**：`src/gpt/samples.py` 的 `generate_samples(model, prompt, num_samples, max_new_tokens, device, seed=42, top_k=50)` 在 prompt 前加结束符（表示新文档开头），复制成 `num_samples` 行一起生成，用固定种子的独立 `torch.Generator`（不同步数可比较、不消耗全局随机数），结束后恢复训练模式，去掉结束符后逐行解码。测试 prompt 用 GPT-2 演示句 "Hello, I'm a language model,"。3 个测试（以 prompt 开头且个数正确、同种子可复现、恢复训练模式），不用 generator、不恢复训练模式、不去掉结束符、只生成一行、不加结束符均被发现。共 108 个测试。
-- **下一项**：训练脚本定期调用 `generate_samples`（`sample_interval`）并写入日志；可选让续训时 `elapsed_sec` 累计；然后用 124M 配置在 `fineweb_edu` 上短时间试跑，再实测 5080 并确定预算。
+- **阶段 5 ④ 训练中定期生成样例、续训累计计时**：`TrainConfig.sample_interval`（默认 0），训练脚本按与 HellaSwag 相同的条件在 autocast 下调用 `generate_samples`（常量 `SAMPLE_PROMPT`、`SAMPLE_COUNT = 4`、`SAMPLE_NEW_TOKENS = 32`），写入 `samples` 并逐段用 `!r` 打印；124M 配置设为 250。`truncate_log` 改为返回保留下来的最后一条记录的 `elapsed_sec`（无记录时 0.0），续训时加到之后每条记录上，总用时不含中断后重复训练的时间。验收：`--max-steps 2` 只在最后一步生成 4 段样例；莎士比亚 500 步在第 149 步后中断、从第 100 步续训，日志 0–499 各一条、与 `shakespeare-check2` 逐位相同、`elapsed_sec` 严格递增，总用时 41.9 秒（不中断为 41.8）。每次保存 checkpoint 约 0.3 秒，计入下一步。正式训练前的代码准备全部完成。
+- **下一项**：124M 在 `fineweb_edu` 上小规模试跑（临时调小各评估间隔），记录每步耗时、显存、验证集评估、HellaSwag、样例生成的耗时与 checkpoint 大小，并试一次真实规模的中断续训；然后实测 5080 并确定预算。
 
 ## 进度记录
 
@@ -239,3 +240,4 @@
 | 2026-12-21 | HellaSwag 评估移入库函数：用户正确推出随机模型按总损失必选最短选项、acc 为 1/2，并指出 acc_norm 不能手算（补充：结果是确定的，只是 4 个平均损失相差极小）。函数初版在内部移动模型、`no_grad` 写了两次；测试初版漏掉恢复训练模式的断言，该改错测不出，补上后 4 种改错均被发现。讲解 `{**dict, key: value}` 复制并覆盖。105 个测试与 ruff 通过，已提交。 | 训练中定期评估 HellaSwag 与生成样例。 |
 | 2026-12-21 | 训练中定期评估 HellaSwag：用户正确回答评估耗时计入下一步、续训不会重复记录。初版判断条件漏掉 `== 0`（会在非整倍数的每一步评估），且间隔为 0 时 `% 0` 报错；讲解 `and` 短路与括号的必要性。助手生成临时配置并确认最长题目不超过 `block_size`，两项验收通过。正式数据已生成。105 个测试与 ruff 通过，已提交。 | 训练中定期生成样例。 |
 | 2026-12-22 | 生成样例：讲解固定种子独立 Generator 的两个作用、开头加结束符的含义、多行一起生成更快但具体 token 与循环生成不同。`generate_samples` 初版对列表调用 `.repeat`、输出多写一个下标、`decode` 传入二维列表，均已改正。用户列出阶段 5 剩余内容的问题已答复。助手修掉测试中的 ruff 问题并合并重复调用。108 个测试与 ruff 通过，已提交。 | 训练脚本定期生成样例，124M 试跑。 |
+| 2026-12-22 | 训练中定期生成样例并让续训时总用时累计：用户正确回答偏移量须在截断后读取、中断后白跑的时间不计入（补充：这是"不中断需要多久"的含义）。`truncate_log` 初版把 `kept` 与偏移量的初始化放进循环，会删掉几乎全部日志；第二版又把 `json.loads` 写成 `json.load`（同类错误第二次出现），均在运行前由助手用小日志检查发现。两项验收通过。108 个测试与 ruff 通过，已提交。 | 124M 小规模试跑。 |

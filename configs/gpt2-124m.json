@@ -11,6 +11,7 @@
     "eval_interval": 100,
     "eval_tokens": 1000000,
     "hellaswag_interval": 250,
+    "sample_interval": 250,
     "use_bf16": true
   }
 }
